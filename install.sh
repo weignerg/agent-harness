@@ -541,6 +541,78 @@ EOF
     fi
 }
 
+ensure_nodejs() {
+    echo "================================================================================"
+    echo "🟢 CHECKING NODE.JS (>=22 LTS) & NPM RUNTIME"
+    echo "================================================================================"
+
+    local node_ver=""
+    local node_major=0
+    local npm_ver=""
+    if command -v node >/dev/null 2>&1; then
+        node_ver="$(node -v 2>/dev/null | head -n 1 || true)"
+        node_major="$(printf '%s' "$node_ver" | sed -n 's/^v\([0-9][0-9]*\).*/\1/p')"
+        node_major="${node_major:-0}"
+    fi
+    if command -v npm >/dev/null 2>&1; then
+        npm_ver="$(npm -v 2>/dev/null | head -n 1 || true)"
+    fi
+
+    if [ "$node_major" -ge 22 ] 2>/dev/null && command -v npm >/dev/null 2>&1; then
+        echo "  [OK] Node.js ${node_ver} and npm ${npm_ver:-installed} already present."
+        return 0
+    fi
+
+    if [ -n "$node_ver" ]; then
+        echo "  ℹ️  Detected Node.js ${node_ver} (npm: ${npm_ver:-missing}); Node.js >=22 LTS and npm are required."
+    else
+        echo "  ℹ️  Node.js / npm not found on PATH; provisioning Node.js >=22 LTS system-wide..."
+    fi
+
+    if [ "$DRY_RUN" = true ]; then
+        echo "  [DRY-RUN] Would provision Node.js (>=22 LTS) and npm via system package manager."
+        return 0
+    fi
+
+    local is_sandbox_env=false
+    if [ "${USER_HOME}" != "${HOME}" ] || [[ "${USER_HOME}" =~ ^/tmp/|sandbox|mock|tmp\.|antigravity-tmp|/tmp[A-Za-z0-9_]+/ ]]; then
+        is_sandbox_env=true
+    fi
+    if [ "$is_sandbox_env" = true ] && [ "${HARNESS_TEST_NODEJS_BOOTSTRAP:-0}" != "1" ]; then
+        echo "  ℹ️  Node.js provisioning skipped (isolated sandbox test environment)."
+        return 0
+    fi
+
+    if command -v apt-get >/dev/null 2>&1; then
+        echo "  📦 Installing Node.js 22.x LTS via NodeSource (apt-get)..."
+        run_sudo bash -c "export DEBIAN_FRONTEND=noninteractive; if command -v curl >/dev/null 2>&1; then (set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs) || (apt-get update -y && (apt-get install -y nodejs npm || apt-get install -y nodejs)); else apt-get update -y && ((apt-get install -y curl ca-certificates && set -o pipefail && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs) || apt-get install -y nodejs npm || apt-get install -y nodejs); fi" || \
+            echo "  ⚠️  Automatic Node.js install via apt-get failed; please install Node.js >=22 LTS and npm manually (https://nodejs.org/)."
+    elif command -v pacman >/dev/null 2>&1; then
+        echo "  📦 Installing Node.js and npm via pacman..."
+        run_sudo pacman -S --needed --noconfirm nodejs npm || \
+            echo "  ⚠️  Automatic Node.js install via pacman failed; please install Node.js >=22 LTS and npm manually."
+    elif command -v dnf >/dev/null 2>&1; then
+        echo "  📦 Installing Node.js and npm via dnf..."
+        run_sudo dnf install -y nodejs npm || \
+            echo "  ⚠️  Automatic Node.js install via dnf failed; please install Node.js >=22 LTS and npm manually."
+    elif command -v zypper >/dev/null 2>&1; then
+        echo "  📦 Installing Node.js and npm via zypper..."
+        run_sudo bash -c "zypper --non-interactive install nodejs22 npm22 || zypper --non-interactive install nodejs npm" || \
+            echo "  ⚠️  Automatic Node.js install via zypper failed; please install Node.js >=22 LTS and npm manually."
+    else
+        echo "  ⚠️  No supported system package manager (apt-get/pacman/dnf/zypper) found for automatic Node.js install."
+        echo "      Please install Node.js >=22 LTS and npm manually (e.g. https://nodejs.org/ or your distro packages)."
+        return 0
+    fi
+
+    if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+        local new_node_ver new_npm_ver
+        new_node_ver="$(node -v 2>/dev/null | head -n 1 || true)"
+        new_npm_ver="$(npm -v 2>/dev/null | head -n 1 || true)"
+        echo "  [OK] Node.js ${new_node_ver} and npm ${new_npm_ver} ready."
+    fi
+}
+
 install_obsidian() {
     echo "================================================================================"
     echo "📦 CONFIGURING OBSIDIAN DESKTOP KNOWLEDGE VAULT"
@@ -4196,6 +4268,7 @@ mode=global
 root=${USER_HOME}/.orchestration
 EOF
         fi
+        ensure_nodejs
         case "$TARGET" in
             agy|antigravity|gemini)
                 install_agy_global

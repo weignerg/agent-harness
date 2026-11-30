@@ -1585,12 +1585,13 @@ class TestUniversalInstaller(unittest.TestCase):
             ornith_content = ornith_unit.read_text(encoding="utf-8")
             self.assertIn('Environment="SGLANG_CONTEXT_LENGTH=262144"', ornith_content)
 
-            # 2. Qwen 27B service must have 262144 context on RTX 5090 and --max-mamba-cache-size 5 (no 4.59 ratio starvation)
+            # 2. Qwen 27B service must have 262144 context on RTX 5090 and adaptive SGLANG_27B_MAMBA_ARGS (no 4.59 ratio starvation)
             qwen_unit = systemd_user_dir / "sglang-qwen3.8-27b.service"
             self.assertTrue(qwen_unit.is_file())
             qwen_content = qwen_unit.read_text(encoding="utf-8")
             self.assertIn('Environment="SGLANG_27B_CONTEXT_LENGTH=262144"', qwen_content)
-            self.assertIn("--max-mamba-cache-size 5", qwen_content)
+            self.assertIn('Environment="SGLANG_27B_MAMBA_ARGS="', qwen_content)
+            self.assertIn("$SGLANG_27B_MAMBA_ARGS", qwen_content)
             self.assertNotIn("--mamba-full-memory-ratio 4.59", qwen_content)
 
     def test_issue49_adaptive_hardware_sizing_and_cpu_offload(self):

@@ -638,6 +638,7 @@ class TestModelCompilerAndProfiles(unittest.TestCase):
         self.opencode_json_path = REPO_ROOT / "config" / "opencode" / "opencode.json"
         self.manifest_path = self.core_dir / "manifest.json"
         self.qwen27b_service_path = REPO_ROOT / "config" / "systemd" / "sglang-qwen3.8-27b.service"
+        self.oom_handler_path = REPO_ROOT / "scripts" / "sglang_oom_handler.sh"
         self.install_sh_path = REPO_ROOT / "install.sh"
 
         with open(self.manifest_path, "r", encoding="utf-8") as f:
@@ -703,7 +704,26 @@ class TestModelCompilerAndProfiles(unittest.TestCase):
         )
         self.assertIn("--kv-cache-dtype", content, "Service must specify --kv-cache-dtype")
         self.assertIn("flashinfer", content, "Attention backend must be flashinfer")
-        self.assertIn("--disable-prefill-cuda-graph", content, "Service must disable prefill CUDA graph for fast startup")
+        self.assertIn(
+            'Environment="SGLANG_27B_PREFILL_GRAPH_ARGS="',
+            content,
+            "Service must define empty default SGLANG_27B_PREFILL_GRAPH_ARGS for adaptive prefill CUDA graph fallback",
+        )
+        self.assertIn(
+            "$SGLANG_27B_PREFILL_GRAPH_ARGS",
+            content,
+            "ExecStart must reference unbraced $SGLANG_27B_PREFILL_GRAPH_ARGS",
+        )
+        self.assertNotIn(
+            "${SGLANG_27B_PREFILL_GRAPH_ARGS}",
+            content,
+            "ExecStart must not use braced ${SGLANG_27B_PREFILL_GRAPH_ARGS}",
+        )
+        self.assertNotIn(
+            "\n  --disable-prefill-cuda-graph",
+            content,
+            "Service must not hardcode --disable-prefill-cuda-graph in default ExecStart",
+        )
         self.assertNotIn("\n  --enable-torch-compile", content, "Service must not hardcode --enable-torch-compile in default ExecStart")
         self.assertIn("--tool-call-parser qwen3_coder", content, "Tool-call parser must be qwen3_coder")
         self.assertIn("--reasoning-parser qwen3", content, "Reasoning parser must be qwen3")
@@ -725,7 +745,17 @@ class TestModelCompilerAndProfiles(unittest.TestCase):
     def test_regression_issue23_sglang_warmup_and_sed_fix(self) -> None:
         """Verify Issue #23: SGLang warmup disables CUDA graph, unbraced optional systemd args, and service optimizations."""
         service_content = self.qwen27b_service_path.read_text(encoding="utf-8")
-        self.assertIn("--disable-prefill-cuda-graph", service_content)
+        self.assertIn('Environment="SGLANG_27B_PREFILL_GRAPH_ARGS="', service_content)
+        self.assertIn("$SGLANG_27B_PREFILL_GRAPH_ARGS", service_content)
+        self.assertNotIn("${SGLANG_27B_PREFILL_GRAPH_ARGS}", service_content)
+        self.assertNotIn("\n  --disable-prefill-cuda-graph", service_content)
+        self.assertTrue(self.oom_handler_path.exists(), "scripts/sglang_oom_handler.sh must exist")
+        oom_handler_content = self.oom_handler_path.read_text(encoding="utf-8")
+        self.assertIn(
+            "--disable-prefill-cuda-graph",
+            oom_handler_content,
+            "sglang_oom_handler.sh must apply --disable-prefill-cuda-graph on progressive fallback",
+        )
         self.assertNotIn("\n  --enable-torch-compile", service_content)
         self.assertTrue(
             "SGLANG_27B_KV_CACHE_DTYPE=fp8_e4m3" in service_content
@@ -741,7 +771,7 @@ class TestModelCompilerAndProfiles(unittest.TestCase):
         install_sh_content = self.install_sh_path.read_text(encoding="utf-8")
         self.assertIn("--disable-cuda-graph", install_sh_content, "warmup_sglang_service must pass --disable-cuda-graph")
         self.assertIn("SGLANG_WARMUP_TIMEOUT:-300", install_sh_content, "warmup timeout must default to 300s")
-        self.assertIn("SGLANG_HEALTHCHECK_RETRIES:-240", install_sh_content, "max_sglang_wait must default to 240s")
+        self.assertIn("SGLANG_HEALTHCHECK_RETRIES:-360", install_sh_content, "max_sglang_wait must default to 360s")
         self.assertRegex(install_sh_content, r"for _legacy_u in .*sglang-ornith-1\.5-35b\.service")
         self.assertRegex(install_sh_content, r"for _legacy_u in .*sglang-qwen3\.8-27b\.service")
         self.assertIn('systemctl --user disable --now "$_legacy_u"', install_sh_content)
