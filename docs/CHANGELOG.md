@@ -4,8 +4,20 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-This changelog covers releases **v0.4.0 through v0.7.8**. For the full history of earlier
+This changelog covers releases **v0.4.0 through v0.7.9**. For the full history of earlier
 versions, see [Earlier releases (v0.1.0–v0.3.0)](#earlier-releases-v010v030) below.
+
+## [v0.7.9] - 2026-11-30
+
+### Added & Fixed
+- **Automatic Node.js (`>=22` LTS) + `npm`/`npx` provisioning in Windows WSL2 & Linux installers (#87)** (`windows/install-windows.ps1`, `install.sh`, `docs/WINDOWS.md`, `windows/tests/wsl-bootstrap.tests.ps1`, `tests/test_installer_features.sh`):
+  - Updated `windows/install-windows.ps1` Step `(3)` to idempotently ensure `node` (`>=22` LTS) and `npm`/`npx` are installed inside WSL Ubuntu as `root` via NodeSource 22.x (`deb.nodesource.com/setup_22.x` + `apt-get install -y nodejs`), skipping cleanly when `node >= 22` and `npm` are already present and falling back to `apt-get install -y nodejs npm || apt-get install -y nodejs` when NodeSource is unreachable.
+  - Added `ensure_nodejs()` to `install.sh` and invoked it during the global install path before backend/runtime setup, supporting `apt-get` (NodeSource 22.x + apt fallback), `pacman`, `dnf`, and `zypper` via non-fatal `run_sudo` with clean `--dry-run` and isolated sandbox skipping (testable via `HARNESS_TEST_NODEJS_BOOTSTRAP=1`).
+  - Added regression coverage in `windows/tests/wsl-bootstrap.tests.ps1` and `tests/test_installer_features.sh`.
+- **Aligned stale regression assertions with adaptive SGLang defaults (#88)** (`tests/test_compiler.py`, `tests/test_universal_installer.py`, `tests/test_installer_features.sh`):
+  - Updated assertions expecting hardcoded `--disable-prefill-cuda-graph`, `--max-mamba-cache-size 5`, and `SGLANG_HEALTHCHECK_RETRIES:-240` to verify the adaptive `Environment="SGLANG_27B_PREFILL_GRAPH_ARGS="`, `Environment="SGLANG_27B_MAMBA_ARGS="`, `360s` healthcheck default, and progressive `--disable-prefill-cuda-graph` handling in `scripts/sglang_oom_handler.sh`.
+  - Allowed canonical GitHub repository URLs in `tests/test_installer_features.sh` Test 13 sanitization check while preserving host-path and handle leak detection.
+- Version bump `0.7.8` → `0.7.9`.
 
 ## [v0.7.8] - 2026-11-21
 
