@@ -235,7 +235,7 @@ BAD_PATH_PATTERN="/WH""NAS"
 DEV_HANDLE_PATTERN="wei""gnerg"
 
 WHNAS_MATCHES="$(git -C "${REPO_DIR}" grep -i "$BAD_PATH_PATTERN" || true)"
-DEV_MATCHES="$(git -C "${REPO_DIR}" grep -i "$DEV_HANDLE_PATTERN" -- ':(exclude)LICENSE' ':(exclude)pyproject.toml' | grep -viE "(github\.com/${DEV_HANDLE_PATTERN}/agent-harness|\`${DEV_HANDLE_PATTERN}/agent-harness\`)" || true)"
+DEV_MATCHES="$(git -C "${REPO_DIR}" grep -i "$DEV_HANDLE_PATTERN" -- ':(exclude)LICENSE' ':(exclude)pyproject.toml' | sed -E "s|github\.com/${DEV_HANDLE_PATTERN}/agent-harness||gi; s|\`${DEV_HANDLE_PATTERN}/agent-harness\`||gi" | grep -i "$DEV_HANDLE_PATTERN" || true)"
 
 if [ -z "$WHNAS_MATCHES" ] && [ -z "$DEV_MATCHES" ] && \
    ! grep -q "192.168.0.155" "${REPO_DIR}/README.md" && \
@@ -1355,7 +1355,7 @@ chmod 0755 "${MOCK_NODE_OLD}/node" "${MOCK_NODE_OLD}/npm" "${MOCK_NODE_OLD}/sudo
 
 : > "${NODE_CALL_LOG}"
 NODE_OLD_OUT="$(PATH="${MOCK_NODE_OLD}:${PATH}" HARNESS_TEST_NODEJS_BOOTSTRAP=1 USER_HOME="${SANDBOX_NODE}/home-old" HOME="${SANDBOX_NODE}/home-old" "${INSTALL_SCRIPT}" --global --target=claude --non-interactive 2>&1 || true)"
-if grep -q "deb.nodesource.com/setup_22.x" "${NODE_CALL_LOG}" && grep -q "apt-get install -y nodejs$" "${NODE_CALL_LOG}"; then
+if grep -q "^curl .*deb\.nodesource\.com/setup_22\.x" "${NODE_CALL_LOG}" && grep -q "^apt-get install -y nodejs$" "${NODE_CALL_LOG}"; then
     pass "ensure_nodejs upgrades outdated Node.js (<22) via NodeSource 22.x + apt-get install -y nodejs"
 else
     fail "ensure_nodejs failed to invoke NodeSource 22.x + apt-get on Node.js v18 (calls: $(cat "${NODE_CALL_LOG}" 2>/dev/null))"
@@ -1371,7 +1371,7 @@ chmod 0755 "${MOCK_NODE_OLD}/curl"
 
 : > "${NODE_CALL_LOG}"
 NODE_FB_OUT="$(PATH="${MOCK_NODE_OLD}:${PATH}" HARNESS_TEST_NODEJS_BOOTSTRAP=1 USER_HOME="${SANDBOX_NODE}/home-fb" HOME="${SANDBOX_NODE}/home-fb" "${INSTALL_SCRIPT}" --global --target=claude --non-interactive 2>&1 || true)"
-if grep -q "curl-fail" "${NODE_CALL_LOG}" && grep -q "apt-get update -y" "${NODE_CALL_LOG}" && grep -q "apt-get install -y nodejs npm" "${NODE_CALL_LOG}"; then
+if grep -q "^curl-fail " "${NODE_CALL_LOG}" && grep -q "^apt-get update -y$" "${NODE_CALL_LOG}" && grep -q "^apt-get install -y nodejs npm$" "${NODE_CALL_LOG}"; then
     pass "ensure_nodejs falls back to apt-get install -y nodejs npm when NodeSource fails"
 else
     fail "ensure_nodejs failed apt fallback when NodeSource curl failed (calls: $(cat "${NODE_CALL_LOG}" 2>/dev/null))"
@@ -1384,6 +1384,25 @@ if echo "${NODE_DRY_OUT}" | grep -q "\[DRY-RUN\] Would provision Node.js" && [ !
     pass "ensure_nodejs honors --dry-run without invoking package manager"
 else
     fail "ensure_nodejs --dry-run failed or invoked package manager (calls: $(cat "${NODE_CALL_LOG}" 2>/dev/null))"
+fi
+
+# 37e: non-interactive without passwordless sudo -> PENDING_SUDO_COMMANDS quotes bash -c safely and avoids false [OK] on v18
+MOCK_NODE_NOSUDO="${SANDBOX_NODE}/bin-nosudo"
+mkdir -p "${MOCK_NODE_NOSUDO}"
+cp "${MOCK_NODE_OLD}/node" "${MOCK_NODE_OLD}/npm" "${MOCK_NODE_OLD}/apt-get" "${MOCK_NODE_NOSUDO}/"
+cat << 'EOF' > "${MOCK_NODE_NOSUDO}/sudo"
+#!/bin/sh
+exit 1
+EOF
+chmod 0755 "${MOCK_NODE_NOSUDO}/sudo"
+
+NODE_NOSUDO_OUT="$(PATH="${MOCK_NODE_NOSUDO}:${PATH}" HARNESS_TEST_NODEJS_BOOTSTRAP=1 USER_HOME="${SANDBOX_NODE}/home-nosudo" HOME="${SANDBOX_NODE}/home-nosudo" "${INSTALL_SCRIPT}" --global --target=claude --non-interactive 2>&1 || true)"
+if echo "${NODE_NOSUDO_OUT}" | grep -q "sudo bash -c 'export DEBIAN_FRONTEND=noninteractive;" && \
+   ! echo "${NODE_NOSUDO_OUT}" | grep -q "\[OK\] Node.js v18\.19\.1" && \
+   echo "${NODE_NOSUDO_OUT}" | grep -q "Node.js v18.19.1 .* is active, but Node.js >=22 LTS"; then
+    pass "ensure_nodejs quotes PENDING_SUDO_COMMANDS safely and warns instead of false [OK] when Node.js remains <22"
+else
+    fail "ensure_nodejs pending-sudo quoting or <22 post-check failed"
 fi
 rm -rf "${SANDBOX_NODE}" 2>/dev/null || true
 

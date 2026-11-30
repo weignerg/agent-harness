@@ -494,15 +494,27 @@ $nodeSetupCmd = 'export DEBIAN_FRONTEND=noninteractive; ' +
         'exit 0; ' +
     'fi; ' +
     '(set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs) || ' +
-    '(apt-get update -y && (apt-get install -y nodejs npm || apt-get install -y nodejs))'
+    '(apt-get update -y && (apt-get install -y nodejs npm || apt-get install -y nodejs)); ' +
+    'rc=$?; hash -r 2>/dev/null || true; ' +
+    'if [ $rc -eq 0 ] && command -v node >/dev/null 2>&1; then ' +
+        'nv=$(node -v 2>/dev/null | head -n 1); ' +
+        'nm=$(printf ''%s'' ${nv} | sed -n ''s/^v\([0-9][0-9]*\).*/\1/p''); ' +
+        'nm=${nm:-0}; ' +
+        'if [ ${nm} -lt 22 ] 2>/dev/null; then ' +
+            'printf ''[WARN] Installed Node.js %s via Ubuntu apt fallback (<22 LTS); upgrade to Node.js 22+ if needed.\n'' ${nv}; ' +
+        'fi; ' +
+    'fi; exit $rc'
 $oldEap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 try {
     wsl.exe -d $Dist --cd ~ -u root -- bash -lc $nodeSetupCmd
     $rc = $LASTEXITCODE
 } catch { $rc = $LASTEXITCODE }
 $ErrorActionPreference = $oldEap
-if ($rc -ne 0) { Write-Warn "Node.js provisioning inside WSL returned exit code $rc (install.sh will retry if needed)." }
-Write-Ok "WSL tooling present."
+if ($rc -ne 0) {
+    Write-Warn "Node.js provisioning inside WSL returned exit code $rc (install.sh will retry if needed)."
+} else {
+    Write-Ok "WSL tooling present."
+}
 
 # Create the default Linux user idempotently with an EMPTY password and passwordless sudo,
 # and set it as the WSL default user.

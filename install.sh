@@ -463,7 +463,15 @@ PENDING_SUDO_COMMANDS=()
 
 run_sudo() {
     local cmd=("$@")
-    local cmd_str="${cmd[*]}"
+    local cmd_str="" _arg _escaped
+    for _arg in "${cmd[@]}"; do
+        if [[ "$_arg" == *[";|&()<>\`\$'\""]* ]]; then
+            _escaped="${_arg//\'/\'\\\'\'}"
+            cmd_str+="${cmd_str:+ }'${_escaped}'"
+        else
+            cmd_str+="${cmd_str:+ }${_arg}"
+        fi
+    done
 
     if [ "$DRY_RUN" = true ]; then
         echo "  [DRY-RUN] Would execute with sudo: sudo ${cmd_str}"
@@ -585,7 +593,7 @@ ensure_nodejs() {
 
     if command -v apt-get >/dev/null 2>&1; then
         echo "  📦 Installing Node.js 22.x LTS via NodeSource (apt-get)..."
-        run_sudo bash -c "export DEBIAN_FRONTEND=noninteractive; if command -v curl >/dev/null 2>&1; then (set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs) || (apt-get update -y && (apt-get install -y nodejs npm || apt-get install -y nodejs)); else apt-get update -y && ((apt-get install -y curl ca-certificates && set -o pipefail && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs) || apt-get install -y nodejs npm || apt-get install -y nodejs); fi" || \
+        run_sudo bash -c "export DEBIAN_FRONTEND=noninteractive; if command -v curl >/dev/null 2>&1; then (set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs) || (apt-get update -y && (apt-get install -y nodejs npm || apt-get install -y nodejs)); else apt-get update -y && ( (apt-get install -y curl ca-certificates && set -o pipefail && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs) || apt-get install -y nodejs npm || apt-get install -y nodejs); fi" || \
             echo "  ⚠️  Automatic Node.js install via apt-get failed; please install Node.js >=22 LTS and npm manually (https://nodejs.org/)."
     elif command -v pacman >/dev/null 2>&1; then
         echo "  📦 Installing Node.js and npm via pacman..."
@@ -605,11 +613,23 @@ ensure_nodejs() {
         return 0
     fi
 
-    if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
-        local new_node_ver new_npm_ver
+    hash -r 2>/dev/null || true
+    local new_node_ver="" new_node_major=0 new_npm_ver=""
+    if command -v node >/dev/null 2>&1; then
         new_node_ver="$(node -v 2>/dev/null | head -n 1 || true)"
+        new_node_major="$(printf '%s' "$new_node_ver" | sed -n 's/^v\([0-9][0-9]*\).*/\1/p')"
+        new_node_major="${new_node_major:-0}"
+    fi
+    if command -v npm >/dev/null 2>&1; then
         new_npm_ver="$(npm -v 2>/dev/null | head -n 1 || true)"
+    fi
+
+    if [ "$new_node_major" -ge 22 ] 2>/dev/null && command -v npm >/dev/null 2>&1; then
         echo "  [OK] Node.js ${new_node_ver} and npm ${new_npm_ver} ready."
+    elif [ -n "$new_node_ver" ]; then
+        echo "  ⚠️  Node.js ${new_node_ver} (npm: ${new_npm_ver:-missing}) is active, but Node.js >=22 LTS and npm are required (complete any pending sudo command above or upgrade manually)."
+    else
+        echo "  ⚠️  Node.js >=22 LTS and npm are not yet available on PATH (complete any pending sudo command above or install manually)."
     fi
 }
 
