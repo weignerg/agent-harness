@@ -1,12 +1,12 @@
 #
 # install-windows.ps1
-# Windows 10/11 (WSL2) self-extracting install bootstrap for agent-harness (v0.7.8).
+# Windows 10/11 (WSL2) self-extracting install bootstrap for agent-harness (v0.7.9).
 #
 # TLDR:
-#   1) Download install-agent-harness-v0.7.8-windows10-11.ps1 from the release page
+#   1) Download install-agent-harness-v0.7.9-windows10-11.ps1 from the release page
 #      (https://github.com/weignerg/agent-harness/releases).
 #   2) Run ONE command:
-#      powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agent-harness-v0.7.8-windows10-11.ps1
+#      powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agent-harness-v0.7.9-windows10-11.ps1
 #   The command self-elevates, provisions WSL2 + Ubuntu (with systemd persistence and
 #   Task Scheduler auto-resume across the one mandatory reboot), decodes and checksum-
 #   verifies its embedded base64(tar.gz) runtime payload, extracts it into
@@ -16,9 +16,9 @@
 #
 # What it does (one paragraph):
 #   This script is the Windows/WSL2 bootstrap wrapped by release-build/make_windows_installer.ps1
-#   into the self-extracting install-agent-harness-v0.7.8-windows10-11.ps1 artifact. It
+#   into the self-extracting install-agent-harness-v0.7.9-windows10-11.ps1 artifact. It
 #   elevates itself, provisions WSL2 and the Ubuntu distro (handling the single mandatory
-#   reboot via a state marker and logon auto-resume task), installs git/curl/python inside
+#   reboot via a state marker and logon auto-resume task), installs git/curl/python/nodejs inside
 #   Ubuntu, configures a default Linux user and [boot] systemd=true in /etc/wsl.conf,
 #   decodes + SHA-256 verifies its embedded base64(tar.gz) payload with .NET, extracts it
 #   into $InstallTarget inside WSL, and finally runs the embedded ./install.sh inside WSL.
@@ -382,17 +382,17 @@ try {
     $VerifiedPayload = Resolve-VerifiedEmbeddedPayload -ScriptPath $ScriptSelfPath
 } catch {
     Write-Err $_.Exception.Message
-    Write-Err "  1) Download install-agent-harness-v0.7.8-windows10-11.ps1 from the release page, or"
+    Write-Err "  1) Download install-agent-harness-v0.7.9-windows10-11.ps1 from the release page, or"
     Write-Err "     build it from a checkout with: pwsh -NoProfile -File release-build/make_windows_installer.ps1"
     Write-Err "  2) Then run:"
-    Write-Err "        powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agent-harness-v0.7.8-windows10-11.ps1"
+    Write-Err "        powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agent-harness-v0.7.9-windows10-11.ps1"
     exit 1
 }
 
 # ---------------------------------------------------------------
 # Banner
 # ---------------------------------------------------------------
-Write-Host "agent-harness Windows (WSL2) self-extracting install bootstrap - v0.7.8" -ForegroundColor Magenta
+Write-Host "agent-harness Windows (WSL2) self-extracting install bootstrap - v0.7.9" -ForegroundColor Magenta
 Write-Host "-------------------------------------------------------------"
 Write-Host
 Write-Ok ("Embedded payload SHA-256 verified (" + $VerifiedPayload.sha256.Substring(0, 12) + "...).")
@@ -403,7 +403,7 @@ Write-Ok ("Embedded payload SHA-256 verified (" + $VerifiedPayload.sha256.Substr
 if (-not (Test-IsAdmin)) {
     Write-Warn "Admin rights required - relaunching elevated..."
     $scriptPath = $ScriptSelfPath
-    if (-not $scriptPath) { $scriptPath = Join-Path (Get-Location).Path "install-agent-harness-v0.7.8-windows10-11.ps1" }
+    if (-not $scriptPath) { $scriptPath = Join-Path (Get-Location).Path "install-agent-harness-v0.7.9-windows10-11.ps1" }
     $argList = Format-SelfInvocationArgs -ScriptPath $scriptPath -BoundParams $script:InitialBoundParams
     Start-Process -FilePath $env:windir\System32\WindowsPowerShell\v1.0\powershell.exe `
                   -Verb RunAs -ArgumentList $argList
@@ -474,7 +474,7 @@ else {
 # ---------------------------------------------------------------
 # (3) First-run setup (idempotent), run as root inside WSL.
 # ---------------------------------------------------------------
-Write-Step "Installing WSL tooling (git, curl, python3, venv, build tools, ninja)..."
+Write-Step "Installing WSL tooling (git, curl, python3, venv, build tools, ninja, nodejs)..."
 $oldEap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 try {
     wsl.exe -d $Dist --cd ~ -u root -- bash -lc "export DEBIAN_FRONTEND=noninteractive; apt-get update -y && apt-get install -y git curl ca-certificates python3 python3-venv build-essential ninja-build"
@@ -482,7 +482,39 @@ try {
 } catch { $rc = $LASTEXITCODE }
 $ErrorActionPreference = $oldEap
 if ($rc -ne 0) { Write-Err "WSL tooling install failed (exit code $rc)"; exit $rc }
-Write-Ok "WSL tooling present."
+
+Write-Step "Ensuring Node.js (>=22 LTS) and npm are installed inside WSL..."
+$nodeSetupCmd = 'export DEBIAN_FRONTEND=noninteractive; ' +
+    'node_major=0; ' +
+    'if command -v node >/dev/null 2>&1; then ' +
+        'node_major=$(node -v 2>/dev/null | head -n 1 | sed -n ''s/^v\([0-9][0-9]*\).*/\1/p''); ' +
+        'node_major=${node_major:-0}; ' +
+    'fi; ' +
+    'if [ ${node_major} -ge 22 ] 2>/dev/null && command -v npm >/dev/null 2>&1; then ' +
+        'exit 0; ' +
+    'fi; ' +
+    '(set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs) || ' +
+    '(apt-get update -y && (apt-get install -y nodejs npm || apt-get install -y nodejs)); ' +
+    'rc=$?; hash -r 2>/dev/null || true; ' +
+    'if [ $rc -eq 0 ] && command -v node >/dev/null 2>&1; then ' +
+        'nv=$(node -v 2>/dev/null | head -n 1); ' +
+        'nm=$(printf ''%s'' ${nv} | sed -n ''s/^v\([0-9][0-9]*\).*/\1/p''); ' +
+        'nm=${nm:-0}; ' +
+        'if [ ${nm} -lt 22 ] 2>/dev/null; then ' +
+            'printf ''[WARN] Installed Node.js %s via Ubuntu apt fallback (<22 LTS); upgrade to Node.js 22+ if needed.\n'' ${nv}; ' +
+        'fi; ' +
+    'fi; exit $rc'
+$oldEap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+try {
+    wsl.exe -d $Dist --cd ~ -u root -- bash -lc $nodeSetupCmd
+    $rc = $LASTEXITCODE
+} catch { $rc = $LASTEXITCODE }
+$ErrorActionPreference = $oldEap
+if ($rc -ne 0) {
+    Write-Warn "Node.js provisioning inside WSL returned exit code $rc (install.sh will retry if needed)."
+} else {
+    Write-Ok "WSL tooling present."
+}
 
 # Create the default Linux user idempotently with an EMPTY password and passwordless sudo,
 # and set it as the WSL default user.
@@ -702,12 +734,12 @@ Write-Ok "install.sh completed successfully."
 # (6) Final summary
 # ---------------------------------------------------------------
 Write-Host ""
-Write-Host "agent-harness v0.7.8 install complete." -ForegroundColor Green
+Write-Host "agent-harness v0.7.9 install complete." -ForegroundColor Green
 Write-Host ""
 Write-Host "What was installed:" -ForegroundColor Cyan
 Write-Host "  - Embedded harness runtime tree extracted to $InstallTarget (Windows side),"
 Write-Host "    with harness state in the WSL Linux home."
-Write-Host "  - WSL + $Dist (systemd enabled), git/curl/python, and default WSL user '$u'."
+Write-Host "  - WSL + $Dist (systemd enabled), git/curl/python/nodejs, and default WSL user '$u'."
 Write-Host ""
 Write-Host "How to enter WSL:" -ForegroundColor Cyan
 Write-Host "  In a new PowerShell, type: wsl"
@@ -721,7 +753,7 @@ Write-Host "  - Windows side: remove the runtime dir ($InstallTarget)."
 Write-Host "  - WSL: remove ~/.config/opencode*, ~/.local/share/opencode-sglang-stack, ~/.orchestration"
 Write-Host "  - Optional: wsl.exe --unregister $Dist (removes the distro and its data)."
 Write-Host ""
-Write-Host "One-command start (download install-agent-harness-v0.7.8-windows10-11.ps1, then):" -ForegroundColor Cyan
-Write-Host "    powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agent-harness-v0.7.8-windows10-11.ps1"
+Write-Host "One-command start (download install-agent-harness-v0.7.9-windows10-11.ps1, then):" -ForegroundColor Cyan
+Write-Host "    powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agent-harness-v0.7.9-windows10-11.ps1"
 Write-Host ""
 exit 0

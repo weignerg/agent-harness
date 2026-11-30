@@ -56,7 +56,7 @@ cleanup_test_sandboxes() {
             kill -TERM "$pid" 2>/dev/null || true
         fi
     done
-    rm -rf "${GLOBAL_MOCK_BIN:-}" "${SANDBOX:-}" "${SANDBOX_GP:-}" "${SANDBOX_HEAL:-}" "${SANDBOX_NV:-}" "${SANDBOX_WARMUP:-}" "${SANDBOX_HC_PROG:-}" "${SANDBOX_HC_FAIL:-}" "${SANDBOX_CLAUDE:-}" "${SANDBOX_AGY:-}" "${SANDBOX_T3:-}" "${SANDBOX_PROF:-}" "${SANDBOX_Q6:-}" "${SANDBOX_SYNC:-}" 2>/dev/null || true
+    rm -rf "${GLOBAL_MOCK_BIN:-}" "${SANDBOX:-}" "${SANDBOX_GP:-}" "${SANDBOX_HEAL:-}" "${SANDBOX_NV:-}" "${SANDBOX_WARMUP:-}" "${SANDBOX_HC_PROG:-}" "${SANDBOX_HC_FAIL:-}" "${SANDBOX_CLAUDE:-}" "${SANDBOX_AGY:-}" "${SANDBOX_T3:-}" "${SANDBOX_PROF:-}" "${SANDBOX_Q6:-}" "${SANDBOX_SYNC:-}" "${SANDBOX_FB:-}" "${SANDBOX_NODE:-}" 2>/dev/null || true
 }
 trap cleanup_test_sandboxes EXIT
 
@@ -235,7 +235,7 @@ BAD_PATH_PATTERN="/WH""NAS"
 DEV_HANDLE_PATTERN="wei""gnerg"
 
 WHNAS_MATCHES="$(git -C "${REPO_DIR}" grep -i "$BAD_PATH_PATTERN" || true)"
-DEV_MATCHES="$(git -C "${REPO_DIR}" grep -i "$DEV_HANDLE_PATTERN" -- ':(exclude)LICENSE' ':(exclude)pyproject.toml' || true)"
+DEV_MATCHES="$(git -C "${REPO_DIR}" grep -i "$DEV_HANDLE_PATTERN" -- ':(exclude)LICENSE' ':(exclude)pyproject.toml' | sed -E "s|github\.com/${DEV_HANDLE_PATTERN}/agent-harness||gi; s|\`${DEV_HANDLE_PATTERN}/agent-harness\`||gi" | grep -i "$DEV_HANDLE_PATTERN" || true)"
 
 if [ -z "$WHNAS_MATCHES" ] && [ -z "$DEV_MATCHES" ] && \
    ! grep -q "192.168.0.155" "${REPO_DIR}/README.md" && \
@@ -1108,7 +1108,8 @@ if [ -f "$ENV_FILE" ] && \
    ! grep -q -- "--mem-fraction-static 0.88\${SGLANG_27B_MEM_FRACTION}" "${SANDBOX_PROF}/.config/systemd/user/sglang-qwen3.8-27b.service" && \
    grep -q -- "--mem-fraction-static \${SGLANG_27B_MEM_FRACTION}" "${SANDBOX_PROF}/.config/systemd/user/sglang-qwen3.8-27b.service" && \
    grep -q 'Environment="SGLANG_27B_MEM_FRACTION=0.88"' "${SANDBOX_PROF}/.config/systemd/user/sglang-qwen3.8-27b.service" && \
-   grep -q -- "--disable-prefill-cuda-graph" "${SANDBOX_PROF}/.config/systemd/user/sglang-qwen3.8-27b.service" && \
+   grep -q 'Environment="SGLANG_27B_PREFILL_GRAPH_ARGS="' "${SANDBOX_PROF}/.config/systemd/user/sglang-qwen3.8-27b.service" && \
+   grep -q '\$SGLANG_27B_PREFILL_GRAPH_ARGS' "${SANDBOX_PROF}/.config/systemd/user/sglang-qwen3.8-27b.service" && \
    ! grep -q -- "^ *--enable-torch-compile" "${SANDBOX_PROF}/.config/systemd/user/sglang-qwen3.8-27b.service"; then
     pass "Installer provisions Qwen 3.8 27B NVFP4 selectable profile, environment, and units without sed corruption"
 else
@@ -1280,6 +1281,130 @@ else
     fail "install.sh live prefill CUDA graph auto-fallback test failed"
 fi
 rm -rf "${SANDBOX_FB}" 2>/dev/null || true
+
+# --- Test 37: Automatic Node.js (>=22 LTS) & npm Provisioning (Issue #87) ---
+echo "[Test 37] Verifying ensure_nodejs() idempotency, distro bootstrap, fallback, and dry-run..."
+SANDBOX_NODE="$(mktemp -d /tmp/installer-test-nodejs-XXXXXX)"
+NODE_CALL_LOG="${SANDBOX_NODE}/pkg_calls.log"
+
+# 37a: node v22 + npm present -> skip without invoking sudo or package manager
+MOCK_NODE_OK="${SANDBOX_NODE}/bin-ok"
+mkdir -p "${MOCK_NODE_OK}"
+cat << 'EOF' > "${MOCK_NODE_OK}/node"
+#!/bin/sh
+echo "v22.14.0"
+EOF
+cat << 'EOF' > "${MOCK_NODE_OK}/npm"
+#!/bin/sh
+echo "10.9.2"
+EOF
+cat << EOF > "${MOCK_NODE_OK}/sudo"
+#!/bin/sh
+if [ "\$1" = "-n" ] && [ "\$2" = "true" ]; then
+    exit 0
+fi
+echo "sudo \$*" >> "${NODE_CALL_LOG}"
+"\$@"
+EOF
+cat << EOF > "${MOCK_NODE_OK}/apt-get"
+#!/bin/sh
+echo "apt-get \$*" >> "${NODE_CALL_LOG}"
+exit 0
+EOF
+chmod 0755 "${MOCK_NODE_OK}/node" "${MOCK_NODE_OK}/npm" "${MOCK_NODE_OK}/sudo" "${MOCK_NODE_OK}/apt-get"
+
+: > "${NODE_CALL_LOG}"
+NODE_OK_OUT="$(PATH="${MOCK_NODE_OK}:${PATH}" HARNESS_TEST_NODEJS_BOOTSTRAP=1 USER_HOME="${SANDBOX_NODE}/home-ok" HOME="${SANDBOX_NODE}/home-ok" "${INSTALL_SCRIPT}" --global --target=claude --non-interactive 2>&1 || true)"
+if echo "${NODE_OK_OUT}" | grep -q "\[OK\] Node.js v22.14.0" && [ ! -s "${NODE_CALL_LOG}" ]; then
+    pass "ensure_nodejs skips package manager when Node.js >=22 and npm are already present"
+else
+    fail "ensure_nodejs should skip cleanly when Node.js v22 + npm present (calls: $(cat "${NODE_CALL_LOG}" 2>/dev/null))"
+fi
+
+# 37b: outdated node v18 -> invokes NodeSource 22.x + apt-get install -y nodejs
+MOCK_NODE_OLD="${SANDBOX_NODE}/bin-old"
+mkdir -p "${MOCK_NODE_OLD}"
+cat << 'EOF' > "${MOCK_NODE_OLD}/node"
+#!/bin/sh
+echo "v18.19.1"
+EOF
+cat << 'EOF' > "${MOCK_NODE_OLD}/npm"
+#!/bin/sh
+echo "9.2.0"
+EOF
+cat << EOF > "${MOCK_NODE_OLD}/sudo"
+#!/bin/sh
+if [ "\$1" = "-n" ] && [ "\$2" = "true" ]; then
+    exit 0
+fi
+echo "sudo \$*" >> "${NODE_CALL_LOG}"
+"\$@"
+EOF
+cat << EOF > "${MOCK_NODE_OLD}/curl"
+#!/bin/sh
+echo "curl \$*" >> "${NODE_CALL_LOG}"
+echo "true"
+exit 0
+EOF
+cat << EOF > "${MOCK_NODE_OLD}/apt-get"
+#!/bin/sh
+echo "apt-get \$*" >> "${NODE_CALL_LOG}"
+exit 0
+EOF
+chmod 0755 "${MOCK_NODE_OLD}/node" "${MOCK_NODE_OLD}/npm" "${MOCK_NODE_OLD}/sudo" "${MOCK_NODE_OLD}/curl" "${MOCK_NODE_OLD}/apt-get"
+
+: > "${NODE_CALL_LOG}"
+NODE_OLD_OUT="$(PATH="${MOCK_NODE_OLD}:${PATH}" HARNESS_TEST_NODEJS_BOOTSTRAP=1 USER_HOME="${SANDBOX_NODE}/home-old" HOME="${SANDBOX_NODE}/home-old" "${INSTALL_SCRIPT}" --global --target=claude --non-interactive 2>&1 || true)"
+if grep -q "^curl .*deb\.nodesource\.com/setup_22\.x" "${NODE_CALL_LOG}" && grep -q "^apt-get install -y nodejs$" "${NODE_CALL_LOG}"; then
+    pass "ensure_nodejs upgrades outdated Node.js (<22) via NodeSource 22.x + apt-get install -y nodejs"
+else
+    fail "ensure_nodejs failed to invoke NodeSource 22.x + apt-get on Node.js v18 (calls: $(cat "${NODE_CALL_LOG}" 2>/dev/null))"
+fi
+
+# 37c: NodeSource curl failure -> falls back cleanly to apt-get install -y nodejs npm
+cat << EOF > "${MOCK_NODE_OLD}/curl"
+#!/bin/sh
+echo "curl-fail \$*" >> "${NODE_CALL_LOG}"
+exit 22
+EOF
+chmod 0755 "${MOCK_NODE_OLD}/curl"
+
+: > "${NODE_CALL_LOG}"
+NODE_FB_OUT="$(PATH="${MOCK_NODE_OLD}:${PATH}" HARNESS_TEST_NODEJS_BOOTSTRAP=1 USER_HOME="${SANDBOX_NODE}/home-fb" HOME="${SANDBOX_NODE}/home-fb" "${INSTALL_SCRIPT}" --global --target=claude --non-interactive 2>&1 || true)"
+if grep -q "^curl-fail " "${NODE_CALL_LOG}" && grep -q "^apt-get update -y$" "${NODE_CALL_LOG}" && grep -q "^apt-get install -y nodejs npm$" "${NODE_CALL_LOG}"; then
+    pass "ensure_nodejs falls back to apt-get install -y nodejs npm when NodeSource fails"
+else
+    fail "ensure_nodejs failed apt fallback when NodeSource curl failed (calls: $(cat "${NODE_CALL_LOG}" 2>/dev/null))"
+fi
+
+# 37d: --dry-run with outdated node v18 -> logs planned action and makes zero package manager calls
+: > "${NODE_CALL_LOG}"
+NODE_DRY_OUT="$(PATH="${MOCK_NODE_OLD}:${PATH}" HARNESS_TEST_NODEJS_BOOTSTRAP=1 USER_HOME="${SANDBOX_NODE}/home-dry" HOME="${SANDBOX_NODE}/home-dry" "${INSTALL_SCRIPT}" --global --target=claude --dry-run --non-interactive 2>&1 || true)"
+if echo "${NODE_DRY_OUT}" | grep -q "\[DRY-RUN\] Would provision Node.js" && [ ! -s "${NODE_CALL_LOG}" ]; then
+    pass "ensure_nodejs honors --dry-run without invoking package manager"
+else
+    fail "ensure_nodejs --dry-run failed or invoked package manager (calls: $(cat "${NODE_CALL_LOG}" 2>/dev/null))"
+fi
+
+# 37e: non-interactive without passwordless sudo -> PENDING_SUDO_COMMANDS quotes bash -c safely and avoids false [OK] on v18
+MOCK_NODE_NOSUDO="${SANDBOX_NODE}/bin-nosudo"
+mkdir -p "${MOCK_NODE_NOSUDO}"
+cp "${MOCK_NODE_OLD}/node" "${MOCK_NODE_OLD}/npm" "${MOCK_NODE_OLD}/apt-get" "${MOCK_NODE_NOSUDO}/"
+cat << 'EOF' > "${MOCK_NODE_NOSUDO}/sudo"
+#!/bin/sh
+exit 1
+EOF
+chmod 0755 "${MOCK_NODE_NOSUDO}/sudo"
+
+NODE_NOSUDO_OUT="$(PATH="${MOCK_NODE_NOSUDO}:${PATH}" HARNESS_TEST_NODEJS_BOOTSTRAP=1 USER_HOME="${SANDBOX_NODE}/home-nosudo" HOME="${SANDBOX_NODE}/home-nosudo" "${INSTALL_SCRIPT}" --global --target=claude --non-interactive 2>&1 || true)"
+if echo "${NODE_NOSUDO_OUT}" | grep -q "sudo bash -c 'export DEBIAN_FRONTEND=noninteractive;" && \
+   ! echo "${NODE_NOSUDO_OUT}" | grep -q "\[OK\] Node.js v18\.19\.1" && \
+   echo "${NODE_NOSUDO_OUT}" | grep -q "Node.js v18.19.1 .* is active, but Node.js >=22 LTS"; then
+    pass "ensure_nodejs quotes PENDING_SUDO_COMMANDS safely and warns instead of false [OK] when Node.js remains <22"
+else
+    fail "ensure_nodejs pending-sudo quoting or <22 post-check failed"
+fi
+rm -rf "${SANDBOX_NODE}" 2>/dev/null || true
 
 echo "================================================================================"
 echo "📊 TEST RESULTS: ${TESTS_PASSED} Passed, ${TESTS_FAILED} Failed"

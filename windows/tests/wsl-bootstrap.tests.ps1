@@ -166,6 +166,8 @@ AssertTest "27 interactive install.sh only passes -y with -Quiet" ($src.Contains
 AssertTest "28 PS 5.1 safe: no '(if ...)' inside parentheses"     (-not ($src -match '\(\s*if\s*\('))
 AssertTest "29 WSL apt bootstrap installs ninja-build"           ($src.Contains('build-essential ninja-build'))
 AssertTest "30 single masked Linux password prompt (no y/N trap)" ($src.Contains('Optional Linux password for') -and -not $src.Contains('Set a Linux password? [y/N'))
+AssertTest "31 WSL bootstrap provisions Node.js 22.x LTS via NodeSource" ($src.Contains('deb.nodesource.com/setup_22.x') -and $src.Contains('apt-get install -y nodejs'))
+AssertTest "32 WSL Node.js bootstrap includes idempotent >=22 check & apt fallback" ($src.Contains('-ge 22') -and $src.Contains('command -v npm') -and $src.Contains('apt-get install -y nodejs npm'))
 
 # ---------------------------------------------------------------------------
 $passCount = $script:passCount
