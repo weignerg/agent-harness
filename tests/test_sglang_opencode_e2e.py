@@ -39,15 +39,25 @@ class TestSGLangOpenCodeE2E(unittest.TestCase):
             "qwen3.8-27b": "Qwen3.8-27B-NVFP4",
             "ornith-1.5-9b": "ornith 1.5 9b",
             "ornith-1.5-35b": "ornith 1.5 35b",
+            "qwen4-35b-a3b": "Qwen4-35B-A3B-NVFP4",
         }
         self.assertEqual(set(models.keys()), set(expected_models.keys()))
         for mid, clean_name in expected_models.items():
             self.assertIn(mid, models, f"Model {mid} missing from local-sglang")
             self.assertEqual(models[mid]["name"], clean_name)
             variants = models[mid].get("variants", {})
-            self.assertIn("low", variants, f"Variant 'low' missing from {mid}")
-            self.assertIn("medium", variants, f"Variant 'medium' missing from {mid}")
-            self.assertIn("high", variants, f"Variant 'high' missing from {mid}")
+            if mid == "qwen4-35b-a3b":
+                self.assertEqual(set(variants.keys()), {"xhigh", "high", "low", "off"})
+                for vname, vcfg in variants.items():
+                    self.assertIn("reasoningEffort", vcfg, f"Variant '{vname}' missing reasoningEffort")
+                    self.assertNotIn("thinkingBudget", vcfg, f"Qwen4 variant '{vname}' must not set thinkingBudget")
+                modalities = models[mid].get("modalities", {})
+                self.assertEqual(modalities.get("input"), ["text", "image"])
+                self.assertEqual(modalities.get("output"), ["text"])
+            else:
+                self.assertIn("low", variants, f"Variant 'low' missing from {mid}")
+                self.assertIn("medium", variants, f"Variant 'medium' missing from {mid}")
+                self.assertIn("high", variants, f"Variant 'high' missing from {mid}")
 
         # Assert primary model and agents point to canonical local-sglang model
         self.assertEqual(data.get("model"), "local-sglang/ornith-1.5-35b")

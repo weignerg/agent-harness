@@ -35,6 +35,7 @@ SYSTEMD_UNITS=(
     "sglang-ornith-1.5-35b.service"
     "sglang-qwen3.8-27b.service"
     "sglang-ornith-1.5-9b.service"
+    "sglang-qwen4-35b-a3b.service"
     "opencode-sglang-ornith-35b.service"
     "opencode-sglang-qwen27b.service"
     "ornith-1.5-9b-nvfp4-low-ctx.service"

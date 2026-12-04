@@ -117,6 +117,7 @@ SYSTEMD_UNITS=(
     "sglang-ornith-1.5-35b.service"
     "sglang-qwen3.8-27b.service"
     "sglang-ornith-1.5-9b.service"
+    "sglang-qwen4-35b-a3b.service"
     "t3-serve.service"
 )
 
@@ -126,6 +127,34 @@ PROBED_SERVICE_NAME=""
 PROBED_CONTEXT_LENGTH=""
 PROBED_MEM_FRACTION=""
 SGLANG_LOCAL_UNSUPPORTED_REASON=""
+FORCE_UNSUPPORTED_VRAM="${FORCE_UNSUPPORTED_VRAM:-0}"
+
+is_qwen4_model() {
+    local m="${1:-}"
+    case "${m,,}" in
+        qwen4|qwen4-35b|qwen4-35b-a3b|qwen4-nvfp4|qwen4-35b-a3b-nvfp4|qwen4-fp8|qwen4-35b-a3b-fp8|qwen4-bf16|qwen4-35b-a3b-bf16|radixark/qwen4-35b-a3b-nvfp4|qwen/qwen4-35b-a3b-fp8|qwen/qwen4-35b-a3b)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+resolve_qwen4_model_path() {
+    local m="${1:-}"
+    case "${m,,}" in
+        qwen4-fp8|qwen4-35b-a3b-fp8|qwen/qwen4-35b-a3b-fp8)
+            echo "Qwen/Qwen4-35B-A3B-FP8"
+            ;;
+        qwen4-bf16|qwen4-35b-a3b-bf16|qwen/qwen4-35b-a3b)
+            echo "Qwen/Qwen4-35B-A3B"
+            ;;
+        *)
+            echo "RadixArk/Qwen4-35B-A3B-NVFP4"
+            ;;
+    esac
+}
 
 show_help() {
     cat << 'EOF'
@@ -148,7 +177,7 @@ Actions:
   --uninstall                          Safely roll back installed files using install manifest
 
 Parity & Modules:
-  --sglang-model <ornith-35b|qwen3.8|qwen3.8-27b|27b-nvfp4|27b-q6> Select SGLang primary model profile (default: ornith-35b)
+  --sglang-model <ornith-35b|qwen3.8|qwen3.8-27b|27b-nvfp4|27b-q6|qwen4|qwen4-35b-a3b|qwen4-nvfp4|qwen4-fp8|qwen4-bf16> Select SGLang primary model profile (default: ornith-35b)
   --with-obsidian / --no-obsidian      Toggle Obsidian detection & pacman install (default: with)
   --with-vault / --no-vault            Toggle ~/Vaults/home starter scaffolding (default: with)
   --firewall, --with-firewall / --no-firewall Toggle UFW/iptables rules for ports 4096, 4097, 3773 & 30000 (default: with)
@@ -158,6 +187,7 @@ Parity & Modules:
   --download-models / --no-download-models Toggle automatic HF model weights acquisition (default: with backends)
   --skip-warmup / --warmup             Toggle foreground SGLang warmup & live weight download (default: with)
   --healthcheck / --no-healthcheck, --skip-healthcheck Toggle live systemd & port healthcheck verification (default: with)
+  --force-unsupported-vram             Override VRAM/RAM minimum refusal guard (advanced)
   --no-backup                          Skip restoring pre-harness backups during uninstall
   --wipe-backups                       Purge .pre-harness.bak files/dirs during uninstall
 
@@ -283,6 +313,10 @@ while [[ $# -gt 0 ]]; do
         --sglang-model=*)
             SGLANG_MODEL="${1#*=}"
             SGLANG_MODEL_EXPLICIT=true
+            shift
+            ;;
+        --force-unsupported-vram)
+            FORCE_UNSUPPORTED_VRAM=1
             shift
             ;;
         --systemd|--with-systemd)
@@ -1643,7 +1677,12 @@ with open(path, "w", encoding="utf-8") as f:
     local active_service="sglang-ornith-1.5-35b.service"
     local qwen27b_quant="modelopt"
     local qwen27b_path="nvidia/Qwen3.8-27B-NVFP4"
-    if [ "$SGLANG_MODEL" = "qwen-3.8-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen3.8" ] || [ "$SGLANG_MODEL" = "qwen3.8-27b" ] || [ "$SGLANG_MODEL" = "27b-nvfp4" ]; then
+    local qwen4_model_path="RadixArk/Qwen4-35B-A3B-NVFP4"
+    if is_qwen4_model "$SGLANG_MODEL"; then
+        primary_model="local-sglang/qwen4-35b-a3b"
+        active_service="sglang-qwen4-35b-a3b.service"
+        qwen4_model_path="$(resolve_qwen4_model_path "$SGLANG_MODEL")"
+    elif [ "$SGLANG_MODEL" = "qwen-3.8-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen3.8" ] || [ "$SGLANG_MODEL" = "qwen3.8-27b" ] || [ "$SGLANG_MODEL" = "27b-nvfp4" ]; then
         primary_model="local-sglang/qwen3.8-27b"
         active_service="sglang-qwen3.8-27b.service"
         qwen27b_quant="modelopt"
@@ -1695,6 +1734,18 @@ with open(path, "w", encoding="utf-8") as f:
         "SGLANG_9B_CPU_OFFLOAD_ARGS="
         "SGLANG_9B_MAMBA_ARGS="
         "SGLANG_27B_MAMBA_ARGS="
+        "SGLANG_QWEN4_MODEL_PATH=${qwen4_model_path}"
+        "SGLANG_QWEN4_CONTEXT_LENGTH=262144"
+        "SGLANG_QWEN4_MEM_FRACTION=0.90"
+        "SGLANG_QWEN4_CHUNKED_PREFILL_SIZE=2048"
+        "SGLANG_QWEN4_MAX_RUNNING_REQUESTS=4"
+        "SGLANG_QWEN4_CUDA_GRAPH_MAX_BS=8"
+        "SGLANG_QWEN4_PLE_ARGS=--no-ple-offload-embedding"
+        "SGLANG_QWEN4_RADIX_ARGS="
+        "SGLANG_QWEN4_MAX_TOKENS_ARGS="
+        "SGLANG_QWEN4_PREFILL_GRAPH_ARGS="
+        "SGLANG_QWEN4_MAMBA_ARGS="
+        "SGLANG_QWEN4_SPECULATIVE_ARGS=--speculative-algorithm NEXTN --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4"
     )
 
     for kv in "${sglang_vars[@]}"; do
@@ -1722,6 +1773,117 @@ with open(path, "w", encoding="utf-8") as f:
             done
         fi
     done
+}
+
+check_sglang_qwen4_compatibility() {
+    # Non-destructive preflight for Qwen4-35B-A3B (SGLang PR #55182 + tiktoken + transformers>=5.19.0).
+    # Only invoked when Qwen4 is explicitly selected; never mutates venv unless SGLANG_QWEN4_INSTALL_PR=1.
+    local py_exec="${1:-}"
+    if [ -z "$py_exec" ]; then
+        if [ -x "${STACK_DIR}/venv/bin/python3" ]; then
+            py_exec="${STACK_DIR}/venv/bin/python3"
+        elif [ -x "${STACK_DIR}/venv/bin/python" ]; then
+            py_exec="${STACK_DIR}/venv/bin/python"
+        fi
+    fi
+
+    if [ -z "$py_exec" ] || [ ! -x "$py_exec" ]; then
+        echo "  ⚠️  Qwen4 preflight: SGLang venv python not found at ${STACK_DIR}/venv."
+        echo "      Qwen4-35B-A3B requires SGLang PR #55182 (sgl-project/sglang branch 'qwen4' or Docker lmsysorg/sglang:qwen4),"
+        echo "      torch==2.14.1, flashinfer_python[cu13]==0.7.4, transformers>=5.19.0, and tiktoken."
+        return 1
+    fi
+
+    local probe_report=""
+    probe_report="$("$py_exec" -c "
+import sys
+missing = []
+try:
+    import tiktoken  # noqa: F401
+except Exception:
+    missing.append('tiktoken')
+
+try:
+    import transformers
+    ver = getattr(transformers, '__version__', '0.0.0')
+    parts = []
+    for p in ver.split('.')[:3]:
+        digits = ''.join(ch for ch in p if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    while len(parts) < 2:
+        parts.append(0)
+    if tuple(parts[:2]) < (5, 19):
+        missing.append(f'transformers>=5.19.0 (found {ver})')
+except Exception:
+    missing.append('transformers>=5.19.0')
+
+try:
+    import dataclasses
+    from sglang.srt.server_args import ServerArgs
+    field_names = {f.name for f in dataclasses.fields(ServerArgs)}
+    if 'ple_offload_embedding' not in field_names:
+        missing.append('sglang PR #55182 (missing ServerArgs.ple_offload_embedding)')
+except Exception:
+    missing.append('sglang PR #55182 (sgl-project/sglang branch qwen4)')
+
+try:
+    from sglang.srt.parser.reasoning_parser import ReasoningParser
+    rp = getattr(ReasoningParser, 'DetectorMap', {})
+    if rp and 'qwen4' not in rp:
+        missing.append('sglang qwen4 reasoning parser')
+except Exception:
+    pass
+
+try:
+    from sglang.srt.function_call.function_call_parser import FunctionCallParser
+    fp = getattr(FunctionCallParser, 'ToolCallParserEnum', {})
+    if fp and 'qwen4' not in fp:
+        missing.append('sglang qwen4 tool-call parser')
+except Exception:
+    pass
+
+if missing:
+    print('; '.join(missing))
+    sys.exit(1)
+print('ok')
+" 2>/dev/null || true)"
+
+    if [ "$probe_report" = "ok" ]; then
+        echo "  ✅ Qwen4 SGLang runtime preflight passed (PR #55182 + tiktoken + transformers>=5.19.0 verified)."
+        return 0
+    fi
+
+    echo "  ⚠️  Qwen4 SGLang runtime preflight warning: ${probe_report:-missing Qwen4 runtime dependencies}"
+    echo "      Qwen4-35B-A3B is not yet in PyPI sglang<=1.0.0; sglang-qwen4-35b-a3b.service cannot start"
+    echo "      until SGLang PR #55182 (branch 'qwen4' or Docker lmsysorg/sglang:qwen4), torch==2.14.1,"
+    echo "      flashinfer_python[cu13]==0.7.4, transformers>=5.19.0, and tiktoken are installed."
+
+    if [ "${SGLANG_QWEN4_INSTALL_PR:-0}" = "1" ] && [ "$DRY_RUN" != true ]; then
+        local _is_sbx=false
+        if [ "${USER_HOME}" != "${HOME}" ] || [[ "${USER_HOME}" =~ ^/tmp/|sandbox|mock|tmp\. ]]; then
+            _is_sbx=true
+        fi
+        if [ "$_is_sbx" = true ]; then
+            echo "  ℹ️  Skipping SGLANG_QWEN4_INSTALL_PR=1 remote install in isolated sandbox environment."
+            return 1
+        fi
+        echo "  📦 SGLANG_QWEN4_INSTALL_PR=1 set: installing Qwen4 runtime deps (tiktoken, transformers>=5.19.0, SGLang branch 'qwen4')..."
+        local uv_bin=""
+        uv_bin="$(_resolve_uv_bin 2>/dev/null || true)"
+        if [ -n "$uv_bin" ]; then
+            "$uv_bin" pip install --python "$py_exec" "tiktoken" "transformers>=5.19.0" "git+https://github.com/sgl-project/sglang.git@qwen4#subdirectory=python" || true
+        else
+            "$py_exec" -m pip install "tiktoken" "transformers>=5.19.0" "git+https://github.com/sgl-project/sglang.git@qwen4#subdirectory=python" || true
+        fi
+        if "$py_exec" -c "import tiktoken, transformers; from sglang.srt.server_args import ServerArgs; assert hasattr(ServerArgs, 'ple_offload_embedding')" >/dev/null 2>&1; then
+            echo "  ✅ Qwen4 SGLang runtime dependencies installed and verified."
+            return 0
+        fi
+    else
+        echo "      Existing SGLang venv was NOT modified (non-destructive). To opt in to PR #55182 install:"
+        echo "        SGLANG_QWEN4_INSTALL_PR=1 ./install.sh --sglang-model qwen4"
+    fi
+    return 1
 }
 
 verify_or_acquire_model_weights() {
@@ -2197,6 +2359,11 @@ warmup_sglang_service() {
         return 0
     fi
 
+    if [ -n "${SGLANG_LOCAL_UNSUPPORTED_REASON:-}" ]; then
+        echo "  ℹ️  SGLang model warmup skipped (${SGLANG_LOCAL_UNSUPPORTED_REASON})."
+        return 0
+    fi
+
     # Auto-skip if in sandbox / test environment unless EXPLICIT_WARMUP is true
     if [ "${EXPLICIT_WARMUP:-false}" != true ]; then
         if [ "$SKIP_WARMUP" = true ]; then
@@ -2269,53 +2436,113 @@ warmup_sglang_service() {
     echo "  Live weight loading, download progress, and CUDA allocation will display below:"
     echo ""
 
-    local quant="${PROBED_QUANTIZATION:-}"
-    if [ -z "$quant" ] && [ -f "${BACKEND_DIR}/gpu_profile.json" ]; then
-        quant="$(python3 -c "import json, sys; d=json.load(open(sys.argv[1])); print(d.get('quantization', ''))" "${BACKEND_DIR}/gpu_profile.json" 2>/dev/null || true)"
-    fi
-    if [ -z "$quant" ] && [ -n "${SGLANG_27B_QUANTIZATION:-}" ] && [[ "$model_path" =~ Qwen3\.8-27B ]]; then
-        quant="${SGLANG_27B_QUANTIZATION}"
-    fi
-    if [ "$quant" = "fp4" ]; then
-        quant="modelopt"
-    fi
-    if [ "$quant" = "q6_k" ]; then
-        quant="gguf"
-    fi
-    if [ -z "$quant" ] && [[ "$model_path" =~ \.gguf$ ]]; then
-        quant="gguf"
-    fi
-    if [ -z "$quant" ] && [[ "$model_path" == "nvidia/Qwen3.8-27B-NVFP4" ]]; then
-        quant="modelopt"
-    fi
-
     local run_args=()
     if [[ "${sglang_cmd[*]}" =~ sglang$ ]]; then
         run_args=("serve")
     fi
-    run_args+=(
-        --model-path "${model_path}"
-        --served-model-name "${model_name}"
-        --tool-call-parser qwen3_coder
-        --reasoning-parser qwen3
-        --mem-fraction-static "${mem_frac}"
-        --context-length "${ctx_len}"
-        --chunked-prefill-size 2048
-        --max-running-requests 1
-        --port "${sglang_port}"
-        --host 127.0.0.1
-        --disable-cuda-graph
-    )
-    if [ -n "$quant" ]; then
-        run_args+=(--quantization "${quant}")
-    fi
 
-    local warmup_kv_dtype="${SGLANG_27B_KV_CACHE_DTYPE:-}"
-    if [ -z "$warmup_kv_dtype" ] && { [[ "$model_path" =~ Qwen3\.8-27B-NVFP4 ]] || [[ "$model_path" == "nvidia/Qwen3.8-27B-NVFP4" ]]; }; then
-        warmup_kv_dtype="nvfp4"
-    fi
-    if [ -n "$warmup_kv_dtype" ]; then
-        run_args+=(--kv-cache-dtype "${warmup_kv_dtype}")
+    if [[ "$model_name" == "qwen4-35b-a3b" || "$model_path" == *"Qwen4"* || "$model_path" == *"qwen4"* ]]; then
+        local qwen4_w_ple="false"
+        local qwen4_w_ple_backend="pinned"
+        local qwen4_w_disable_radix="false"
+        local qwen4_w_max_tokens="0"
+        local qwen4_w_chunked="2048"
+        if [ -f "${BACKEND_DIR}/gpu_profile.json" ]; then
+            local q4_meta=""
+            q4_meta="$(python3 -c "
+import json, sys
+d = json.load(open(sys.argv[1]))
+m = d.get('model_sizing', {}).get('qwen4-35b-a3b', d)
+print(
+    'true' if m.get('ple_offload_embedding') else 'false',
+    m.get('ple_offload_backend', 'pinned') or 'pinned',
+    'true' if m.get('disable_radix_cache') else 'false',
+    int(m.get('max_total_tokens', 0) or 0),
+    int(m.get('chunked_prefill_size', 2048) or 2048),
+)
+" "${BACKEND_DIR}/gpu_profile.json" 2>/dev/null || true)"
+            if [ -n "$q4_meta" ]; then
+                read -r qwen4_w_ple qwen4_w_ple_backend qwen4_w_disable_radix qwen4_w_max_tokens qwen4_w_chunked <<< "$q4_meta"
+            fi
+        fi
+        if ! [[ "${ctx_len:-0}" =~ ^[0-9]+$ ]] || [ "${ctx_len:-0}" -le 0 ]; then
+            ctx_len="8192"
+        fi
+        run_args+=(
+            --model-path "${model_path}"
+            --served-model-name "${model_name}"
+            --trust-remote-code
+            --tool-call-parser qwen4
+            --reasoning-parser qwen4
+            --qsa-indexer-dtype fp8_e4m3
+            --linear-attn-prefill-backend flashinfer
+            --linear-attn-decode-backend flashinfer
+            --mamba-ssm-dtype bfloat16
+            --mem-fraction-static "${mem_frac}"
+            --context-length "${ctx_len}"
+            --chunked-prefill-size "${qwen4_w_chunked}"
+            --max-running-requests 1
+            --port "${sglang_port}"
+            --host 127.0.0.1
+            --cuda-graph-backend-prefill disabled
+            --cuda-graph-backend-decode disabled
+        )
+        if [ "$qwen4_w_ple" = "true" ]; then
+            run_args+=(--ple-offload-embedding --ple-offload-backend "${qwen4_w_ple_backend:-pinned}")
+        else
+            run_args+=(--no-ple-offload-embedding)
+        fi
+        if [ "$qwen4_w_disable_radix" = "true" ]; then
+            run_args+=(--disable-radix-cache)
+        fi
+        if [ "${qwen4_w_max_tokens:-0}" -gt 0 ] 2>/dev/null; then
+            run_args+=(--max-total-tokens "${qwen4_w_max_tokens}")
+        fi
+    else
+        local quant="${PROBED_QUANTIZATION:-}"
+        if [ -z "$quant" ] && [ -f "${BACKEND_DIR}/gpu_profile.json" ]; then
+            quant="$(python3 -c "import json, sys; d=json.load(open(sys.argv[1])); print(d.get('quantization', ''))" "${BACKEND_DIR}/gpu_profile.json" 2>/dev/null || true)"
+        fi
+        if [ -z "$quant" ] && [ -n "${SGLANG_27B_QUANTIZATION:-}" ] && [[ "$model_path" =~ Qwen3\.8-27B ]]; then
+            quant="${SGLANG_27B_QUANTIZATION}"
+        fi
+        if [ "$quant" = "fp4" ]; then
+            quant="modelopt"
+        fi
+        if [ "$quant" = "q6_k" ]; then
+            quant="gguf"
+        fi
+        if [ -z "$quant" ] && [[ "$model_path" =~ \.gguf$ ]]; then
+            quant="gguf"
+        fi
+        if [ -z "$quant" ] && [[ "$model_path" == "nvidia/Qwen3.8-27B-NVFP4" ]]; then
+            quant="modelopt"
+        fi
+
+        run_args+=(
+            --model-path "${model_path}"
+            --served-model-name "${model_name}"
+            --tool-call-parser qwen3_coder
+            --reasoning-parser qwen3
+            --mem-fraction-static "${mem_frac}"
+            --context-length "${ctx_len}"
+            --chunked-prefill-size 2048
+            --max-running-requests 1
+            --port "${sglang_port}"
+            --host 127.0.0.1
+            --disable-cuda-graph
+        )
+        if [ -n "$quant" ]; then
+            run_args+=(--quantization "${quant}")
+        fi
+
+        local warmup_kv_dtype="${SGLANG_27B_KV_CACHE_DTYPE:-}"
+        if [ -z "$warmup_kv_dtype" ] && { [[ "$model_path" =~ Qwen3\.8-27B-NVFP4 ]] || [[ "$model_path" == "nvidia/Qwen3.8-27B-NVFP4" ]]; }; then
+            warmup_kv_dtype="nvfp4"
+        fi
+        if [ -n "$warmup_kv_dtype" ]; then
+            run_args+=(--kv-cache-dtype "${warmup_kv_dtype}")
+        fi
     fi
 
     local resolved_warmup_cuda_home=""
@@ -2555,7 +2782,10 @@ verify_backend_healthchecks() {
     local sglang_bin="${USER_HOME}/.local/share/opencode-sglang-stack/venv/bin/sglang"
     local sglang_local_ready=true
     local sglang_skip_reason=""
-    if [ "$is_real_systemd_host" = true ]; then
+    if [ -n "${SGLANG_LOCAL_UNSUPPORTED_REASON:-}" ]; then
+        sglang_local_ready=false
+        sglang_skip_reason="Hardware unsupported for selected local SGLang model: ${SGLANG_LOCAL_UNSUPPORTED_REASON}"
+    elif [ "$is_real_systemd_host" = true ]; then
         local gpu_check_msg=""
         if ! gpu_check_msg="$(check_local_sglang_gpu_support)"; then
             sglang_local_ready=false
@@ -2573,16 +2803,20 @@ verify_backend_healthchecks() {
         for _legacy_u in opencode-sglang-ornith-35b.service opencode-sglang-qwen27b.service ornith-1.5-9b-nvfp4-low-ctx.service ornith-30000.service; do
             systemctl --user disable --now "$_legacy_u" 2>/dev/null || true
         done
-        if [ "${svc_name}" = "sglang-qwen3.8-27b.service" ] || [ "${svc_name}" = "opencode-sglang-qwen27b.service" ]; then
-            for _legacy_u in sglang-ornith-1.5-35b.service sglang-ornith-1.5-9b.service opencode-sglang-ornith-35b.service ornith-30000.service; do
+        if [ "${svc_name}" = "sglang-qwen4-35b-a3b.service" ]; then
+            for _legacy_u in sglang-ornith-1.5-35b.service sglang-qwen3.8-27b.service sglang-ornith-1.5-9b.service opencode-sglang-ornith-35b.service opencode-sglang-qwen27b.service ornith-30000.service; do
+                systemctl --user disable --now "$_legacy_u" 2>/dev/null || true
+            done
+        elif [ "${svc_name}" = "sglang-qwen3.8-27b.service" ] || [ "${svc_name}" = "opencode-sglang-qwen27b.service" ]; then
+            for _legacy_u in sglang-ornith-1.5-35b.service sglang-ornith-1.5-9b.service sglang-qwen4-35b-a3b.service opencode-sglang-ornith-35b.service ornith-30000.service; do
                 systemctl --user disable --now "$_legacy_u" 2>/dev/null || true
             done
         elif [ "${svc_name}" = "sglang-ornith-1.5-9b.service" ]; then
-            for _legacy_u in sglang-ornith-1.5-35b.service sglang-qwen3.8-27b.service opencode-sglang-qwen27b.service opencode-sglang-ornith-35b.service; do
+            for _legacy_u in sglang-ornith-1.5-35b.service sglang-qwen3.8-27b.service sglang-qwen4-35b-a3b.service opencode-sglang-qwen27b.service opencode-sglang-ornith-35b.service; do
                 systemctl --user disable --now "$_legacy_u" 2>/dev/null || true
             done
         elif [ "${svc_name}" = "sglang-ornith-1.5-35b.service" ] || [ "${svc_name}" = "opencode-sglang-ornith-35b.service" ] || [ "${svc_name}" = "ornith-30000.service" ]; then
-            for _legacy_u in sglang-qwen3.8-27b.service sglang-ornith-1.5-9b.service opencode-sglang-qwen27b.service; do
+            for _legacy_u in sglang-qwen3.8-27b.service sglang-ornith-1.5-9b.service sglang-qwen4-35b-a3b.service opencode-sglang-qwen27b.service; do
                 systemctl --user disable --now "$_legacy_u" 2>/dev/null || true
             done
         fi
@@ -2765,7 +2999,7 @@ verify_backend_healthchecks() {
         local sglang_ok=false
         local max_sglang_wait="${SGLANG_MAX_WAIT:-${SGLANG_HEALTHCHECK_TIMEOUT:-${SGLANG_HEALTHCHECK_RETRIES:-360}}}"
         local prefill_capture_timeout="${SGLANG_PREFILL_CAPTURE_TIMEOUT:-90}"
-        local max_fallback_attempts="${SGLANG_MAX_FALLBACK_ATTEMPTS:-8}"
+        local max_fallback_attempts="${SGLANG_MAX_FALLBACK_ATTEMPTS:-12}"
         local fallback_attempt=0
         local elapsed=0
         local prefill_begin_at=""
@@ -3201,12 +3435,20 @@ deploy_opencode_backend_and_units() {
         fi
     fi
 
+    if is_qwen4_model "${SGLANG_MODEL:-}"; then
+        check_sglang_qwen4_compatibility || true
+    fi
+
     # 1. Run GPU probe to detect hardware profile
     local gpu_profile=""
     local mem_fraction=""
     local max_context=""
+    local qwen4_probe_arg=()
+    if is_qwen4_model "${SGLANG_MODEL:-}"; then
+        qwen4_probe_arg=(--model "${SGLANG_MODEL}")
+    fi
     if [ -x "${SCRIPT_DIR}/scripts/gpu_probe.sh" ]; then
-        gpu_profile="$("${SCRIPT_DIR}/scripts/gpu_probe.sh" ${OVERRIDE_GPU:+--override-gpu "$OVERRIDE_GPU"} ${TARGET_CONTEXT:+--target-context "$TARGET_CONTEXT"} 2>/dev/null || echo '{"profile":"fallback","memory_fraction":0.88,"max_context":262144,"kv_cache_dtype":"nvfp4","offload":"pure-gpu","gpu":"unknown device","model":"ornith-1.5-35b","model_path":"ornith-ai/Ornith-1.5-35B-A3B-NVFP4","service":"sglang-ornith-1.5-35b.service","cpu_offload_gb":0}')"
+        gpu_profile="$("${SCRIPT_DIR}/scripts/gpu_probe.sh" ${OVERRIDE_GPU:+--override-gpu "$OVERRIDE_GPU"} ${TARGET_CONTEXT:+--target-context "$TARGET_CONTEXT"} "${qwen4_probe_arg[@]}" 2>/dev/null || echo '{"profile":"fallback","memory_fraction":0.88,"max_context":262144,"kv_cache_dtype":"nvfp4","offload":"pure-gpu","gpu":"unknown device","model":"ornith-1.5-35b","model_path":"ornith-ai/Ornith-1.5-35B-A3B-NVFP4","service":"sglang-ornith-1.5-35b.service","cpu_offload_gb":0}')"
     else
         gpu_profile='{"profile":"fallback","memory_fraction":0.88,"max_context":262144,"kv_cache_dtype":"nvfp4","offload":"pure-gpu","gpu":"unknown device","model":"ornith-1.5-35b","model_path":"ornith-ai/Ornith-1.5-35B-A3B-NVFP4","service":"sglang-ornith-1.5-35b.service","cpu_offload_gb":0}'
     fi
@@ -3235,6 +3477,60 @@ deploy_opencode_backend_and_units() {
     local ornith9b_cpu_offload_gb="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); m=d.get('model_sizing', {}).get('ornith-1.5-9b', {}); print(m.get('cpu_offload_gb', 0))" "${gpu_profile}" 2>/dev/null || echo "0")"
     local ornith9b_mamba_cache="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); m=d.get('model_sizing', {}).get('ornith-1.5-9b', {}); print(m.get('max_mamba_cache_size', 'auto'))" "${gpu_profile}" 2>/dev/null || echo "auto")"
     local ornith9b_cg_max_bs="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); m=d.get('model_sizing', {}).get('ornith-1.5-9b', {}); print(m.get('cuda_graph_max_bs_decode', 8))" "${gpu_profile}" 2>/dev/null || echo "8")"
+
+    local qwen4_supported="true"
+    local qwen4_unsupported_reason=""
+    local qwen4_max_context="262144"
+    local qwen4_mem_fraction="0.88"
+    local qwen4_ple_offload="false"
+    local qwen4_ple_backend="pinned"
+    local qwen4_max_total_tokens="0"
+    local qwen4_max_running_requests="8"
+    local qwen4_chunked_prefill_size="4096"
+    local qwen4_disable_radix="false"
+    local qwen4_disable_prefill_graph="false"
+    local qwen4_cg_max_bs="8"
+    local qwen4_speculative_enabled="true"
+    local qwen4_mamba_cache="auto"
+    local qwen4_model_path="RadixArk/Qwen4-35B-A3B-NVFP4"
+    local qwen4_warnings=""
+    if command -v python3 >/dev/null 2>&1; then
+        local q4_extracted=""
+        q4_extracted="$(python3 -c "
+import json, sys
+d = json.loads(sys.argv[1])
+m = d.get('model_sizing', {}).get('qwen4-35b-a3b', {})
+print('\t'.join([
+    'true' if m.get('supported', True) else 'false',
+    str(m.get('max_context', 262144)),
+    str(m.get('memory_fraction', 0.88)),
+    'true' if m.get('ple_offload_embedding', False) else 'false',
+    str(m.get('ple_offload_backend', 'pinned') or 'pinned'),
+    str(int(m.get('max_total_tokens', 0) or 0)),
+    str(int(m.get('max_running_requests', 8) or 8)),
+    str(int(m.get('chunked_prefill_size', 4096) or 4096)),
+    'true' if m.get('disable_radix_cache', False) else 'false',
+    'true' if m.get('disable_prefill_cuda_graph', False) else 'false',
+    str(int(m.get('cuda_graph_max_bs_decode', 8) or 8)),
+    'true' if m.get('speculative_enabled', True) else 'false',
+    str(m.get('max_mamba_cache_size', 'auto') or 'auto'),
+    str(m.get('model_path', 'RadixArk/Qwen4-35B-A3B-NVFP4') or 'RadixArk/Qwen4-35B-A3B-NVFP4'),
+]))
+" "${gpu_profile}" 2>/dev/null || true)"
+        if [ -n "$q4_extracted" ]; then
+            IFS=$'\t' read -r qwen4_supported qwen4_max_context qwen4_mem_fraction qwen4_ple_offload qwen4_ple_backend qwen4_max_total_tokens qwen4_max_running_requests qwen4_chunked_prefill_size qwen4_disable_radix qwen4_disable_prefill_graph qwen4_cg_max_bs qwen4_speculative_enabled qwen4_mamba_cache qwen4_model_path <<< "$q4_extracted"
+        fi
+        qwen4_unsupported_reason="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); m=d.get('model_sizing', {}).get('qwen4-35b-a3b', {}); print(m.get('unsupported_reason', '') or '')" "${gpu_profile}" 2>/dev/null || true)"
+        qwen4_warnings="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); m=d.get('model_sizing', {}).get('qwen4-35b-a3b', {}); print('\n'.join(m.get('warnings', d.get('warnings', [])) or []))" "${gpu_profile}" 2>/dev/null || true)"
+    fi
+
+    # Never emit --context-length 0 into env/unit files (e.g., on <32 GB GPUs or --force-unsupported-vram)
+    if ! [[ "${qwen4_max_context:-0}" =~ ^[0-9]+$ ]] || [ "${qwen4_max_context:-0}" -le 0 ]; then
+        qwen4_max_context="8192"
+        if [ "${qwen4_supported}" != "true" ] && { [ "${FORCE_UNSUPPORTED_VRAM:-false}" = true ] || [ "${FORCE_UNSUPPORTED_VRAM:-0}" = "1" ]; }; then
+            qwen4_max_total_tokens="8192"
+        fi
+    fi
 
     local is_wsl_runtime=false
     if [ "${SGLANG_FORCE_WSL_TUNING:-0}" = "1" ] || grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null || [ -n "${WSL_DISTRO_NAME:-}" ]; then
@@ -3265,6 +3561,30 @@ deploy_opencode_backend_and_units() {
     if [[ "${ornith9b_mamba_cache}" =~ ^[0-9]+$ ]]; then
         ornith9b_mamba_args="--max-mamba-cache-size ${ornith9b_mamba_cache} --mamba-radix-cache-strategy extra_buffer --mamba-ssm-dtype float32"
     fi
+    local qwen4_mamba_args=""
+    if [[ "${qwen4_mamba_cache}" =~ ^[0-9]+$ ]]; then
+        qwen4_mamba_args="--max-mamba-cache-size ${qwen4_mamba_cache} --mamba-radix-cache-strategy extra_buffer --mamba-ssm-dtype bfloat16"
+    fi
+    local qwen4_ple_args="--no-ple-offload-embedding"
+    if [ "${qwen4_ple_offload}" = "true" ]; then
+        qwen4_ple_args="--ple-offload-embedding --ple-offload-backend ${qwen4_ple_backend:-pinned}"
+    fi
+    local qwen4_radix_args=""
+    if [ "${qwen4_disable_radix}" = "true" ]; then
+        qwen4_radix_args="--disable-radix-cache"
+    fi
+    local qwen4_max_tokens_args=""
+    if [ "${qwen4_max_total_tokens:-0}" -gt 0 ] 2>/dev/null; then
+        qwen4_max_tokens_args="--max-total-tokens ${qwen4_max_total_tokens}"
+    fi
+    local qwen4_prefill_graph_args=""
+    if [ "${qwen4_disable_prefill_graph}" = "true" ]; then
+        qwen4_prefill_graph_args="--cuda-graph-backend-prefill disabled"
+    fi
+    local qwen4_speculative_args=""
+    if [ "${qwen4_speculative_enabled}" = "true" ]; then
+        qwen4_speculative_args="--speculative-algorithm NEXTN --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4"
+    fi
 
     local probed_model="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); print(d.get('model', 'ornith-1.5-35b'))" "${gpu_profile}" 2>/dev/null || echo "ornith-1.5-35b")"
     local probed_model_path="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); print(d.get('model_path', 'ornith-ai/Ornith-1.5-35B-A3B-NVFP4'))" "${gpu_profile}" 2>/dev/null || echo "ornith-ai/Ornith-1.5-35B-A3B-NVFP4")"
@@ -3272,7 +3592,15 @@ deploy_opencode_backend_and_units() {
     local probed_service="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); print(d.get('service', 'sglang-ornith-1.5-35b.service'))" "${gpu_profile}" 2>/dev/null || echo "sglang-ornith-1.5-35b.service")"
 
     if [ "$SGLANG_MODEL_EXPLICIT" = true ]; then
-        if [ "$SGLANG_MODEL" = "qwen-3.8-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen3.8" ] || [ "$SGLANG_MODEL" = "qwen3.8-27b" ] || [ "$SGLANG_MODEL" = "27b-nvfp4" ]; then
+        if is_qwen4_model "$SGLANG_MODEL"; then
+            probed_model="qwen4-35b-a3b"
+            probed_model_path="$(resolve_qwen4_model_path "$SGLANG_MODEL")"
+            qwen4_model_path="$probed_model_path"
+            probed_service="sglang-qwen4-35b-a3b.service"
+            max_context="$qwen4_max_context"
+            mem_fraction="$qwen4_mem_fraction"
+            probed_cpu_offload="0"
+        elif [ "$SGLANG_MODEL" = "qwen-3.8-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen3.8" ] || [ "$SGLANG_MODEL" = "qwen3.8-27b" ] || [ "$SGLANG_MODEL" = "27b-nvfp4" ]; then
             probed_model="qwen3.8-27b"
             probed_model_path="nvidia/Qwen3.8-27B-NVFP4"
             probed_service="sglang-qwen3.8-27b.service"
@@ -3300,6 +3628,32 @@ deploy_opencode_backend_and_units() {
             max_context="$ornith_max_context"
             mem_fraction="$ornith_mem_fraction"
             probed_cpu_offload="$ornith_cpu_offload_gb"
+        fi
+    fi
+
+    if is_qwen4_model "${SGLANG_MODEL:-}" || [ "${probed_model}" = "qwen4-35b-a3b" ]; then
+        if [ -n "${qwen4_warnings}" ]; then
+            while IFS= read -r _q4_warn; do
+                [ -n "$_q4_warn" ] && echo "  ⚠️  ${_q4_warn}"
+            done <<< "${qwen4_warnings}"
+        elif [ "$is_wsl_runtime" = true ] && [ "${qwen4_ple_offload}" = "true" ]; then
+            local _wsl_ram_gb=""
+            _wsl_ram_gb="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); print(d.get('host_ram_gb', d.get('ram_gb', 0)))" "${gpu_profile}" 2>/dev/null || echo "0")"
+            if python3 -c "import sys; r=float(sys.argv[1]); sys.exit(0 if 0 < r < 50.0 else 1)" "${_wsl_ram_gb}" 2>/dev/null; then
+                echo "  ⚠️  WSL2 detected with ${_wsl_ram_gb} GB Linux RAM (<50 GB) and Qwen4 PLE pinned offload (~25 GiB pinned). Increase memory= in %USERPROFILE%\\.wslconfig to >=56GB (64GB recommended) or switch to --ple-offload-backend file."
+            fi
+        fi
+
+        if [ "${qwen4_supported}" != "true" ]; then
+            local _q4_reason="${qwen4_unsupported_reason:-Qwen4-35B-A3B requires >=32 GB GPU VRAM (plus >=32 GB host RAM for PLE offload).}"
+            echo "  ❌ Qwen4-35B-A3B unsupported on this hardware: ${_q4_reason}"
+            if [ "${FORCE_UNSUPPORTED_VRAM:-false}" = true ] || [ "${FORCE_UNSUPPORTED_VRAM:-0}" = "1" ]; then
+                echo "  ⚠️  FORCE_UNSUPPORTED_VRAM override active; proceeding despite insufficient VRAM/RAM."
+            elif [ "$DRY_RUN" != true ]; then
+                SGLANG_LOCAL_UNSUPPORTED_REASON="${_q4_reason}"
+                echo "      Refusing to download weights or start sglang-qwen4-35b-a3b.service."
+                echo "      Pass --force-unsupported-vram (or FORCE_UNSUPPORTED_VRAM=1) to override."
+            fi
         fi
     fi
 
@@ -3363,9 +3717,8 @@ with open(p, 'w') as f:
         python3 -c "
 import sys
 path = sys.argv[1]
-ornith_offload = f'\"{sys.argv[7]}\"' if ' ' in sys.argv[7] else sys.argv[7]
-qwen_offload = f'\"{sys.argv[10]}\"' if ' ' in sys.argv[10] else sys.argv[10]
-ornith9b_offload = f'\"{sys.argv[13]}\"' if ' ' in sys.argv[13] else sys.argv[13]
+def q(v):
+    return f'\"{v}\"' if ' ' in v else v
 keys = {
     'PROBED_CONTEXT_LENGTH': sys.argv[2],
     'PROBED_MEM_FRACTION': sys.argv[3],
@@ -3374,13 +3727,25 @@ keys = {
     'SGLANG_SERVICE': sys.argv[14],
     'SGLANG_PRIMARY_MODEL': f'local-sglang/{sys.argv[4]}',
     'SGLANG_CONTEXT_LENGTH': sys.argv[6],
-    'SGLANG_CPU_OFFLOAD_ARGS': ornith_offload,
+    'SGLANG_CPU_OFFLOAD_ARGS': q(sys.argv[7]),
     'SGLANG_27B_CONTEXT_LENGTH': sys.argv[8],
     'SGLANG_27B_MEM_FRACTION': sys.argv[9],
-    'SGLANG_27B_CPU_OFFLOAD_ARGS': qwen_offload,
+    'SGLANG_27B_CPU_OFFLOAD_ARGS': q(sys.argv[10]),
     'SGLANG_9B_CONTEXT_LENGTH': sys.argv[11],
     'SGLANG_9B_MEM_FRACTION': sys.argv[12],
-    'SGLANG_9B_CPU_OFFLOAD_ARGS': ornith9b_offload,
+    'SGLANG_9B_CPU_OFFLOAD_ARGS': q(sys.argv[13]),
+    'SGLANG_QWEN4_MODEL_PATH': sys.argv[15],
+    'SGLANG_QWEN4_CONTEXT_LENGTH': sys.argv[16],
+    'SGLANG_QWEN4_MEM_FRACTION': sys.argv[17],
+    'SGLANG_QWEN4_CHUNKED_PREFILL_SIZE': sys.argv[18],
+    'SGLANG_QWEN4_MAX_RUNNING_REQUESTS': sys.argv[19],
+    'SGLANG_QWEN4_CUDA_GRAPH_MAX_BS': sys.argv[20],
+    'SGLANG_QWEN4_PLE_ARGS': q(sys.argv[21]),
+    'SGLANG_QWEN4_RADIX_ARGS': q(sys.argv[22]),
+    'SGLANG_QWEN4_MAX_TOKENS_ARGS': q(sys.argv[23]),
+    'SGLANG_QWEN4_PREFILL_GRAPH_ARGS': q(sys.argv[24]),
+    'SGLANG_QWEN4_SPECULATIVE_ARGS': q(sys.argv[25]),
+    'SGLANG_QWEN4_MAMBA_ARGS': q(sys.argv[26]),
 }
 lines = []
 try:
@@ -3404,7 +3769,7 @@ for k, v in keys.items():
 
 with open(path, 'w') as f:
     f.writelines(new_lines)
-" "${backend_env_dir}/env" "${max_context}" "${mem_fraction}" "${probed_model}" "${probed_cpu_offload}" "${ornith_max_context}" "${ornith_offload_args}" "${qwen27b_max_context}" "${qwen27b_mem_fraction}" "${qwen27b_offload_args}" "${ornith9b_max_context}" "${ornith9b_mem_fraction}" "${ornith9b_offload_args}" "${probed_service}"
+" "${backend_env_dir}/env" "${max_context}" "${mem_fraction}" "${probed_model}" "${probed_cpu_offload}" "${ornith_max_context}" "${ornith_offload_args}" "${qwen27b_max_context}" "${qwen27b_mem_fraction}" "${qwen27b_offload_args}" "${ornith9b_max_context}" "${ornith9b_mem_fraction}" "${ornith9b_offload_args}" "${probed_service}" "${qwen4_model_path}" "${qwen4_max_context}" "${qwen4_mem_fraction}" "${qwen4_chunked_prefill_size}" "${qwen4_max_running_requests}" "${qwen4_cg_max_bs}" "${qwen4_ple_args}" "${qwen4_radix_args}" "${qwen4_max_tokens_args}" "${qwen4_prefill_graph_args}" "${qwen4_speculative_args}" "${qwen4_mamba_args}"
         chmod 0600 "${backend_env_dir}/env"
     fi
 
@@ -3640,13 +4005,78 @@ with open(path, 'w') as f:
         fi
     done
 
+    for dest_dir in "${systemd_dest}" "${backend_env_dir}"; do
+        if [ -f "${dest_dir}/sglang-qwen4-35b-a3b.service" ]; then
+            if [ -n "${qwen4_model_path:-}" ] && grep -q 'Environment="SGLANG_QWEN4_MODEL_PATH=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_MODEL_PATH=[^\"]*\"|Environment=\"SGLANG_QWEN4_MODEL_PATH=${qwen4_model_path}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if [ -n "${qwen4_mem_fraction:-}" ] && grep -q 'Environment="SGLANG_QWEN4_MEM_FRACTION=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_MEM_FRACTION=[0-9.]*\"|Environment=\"SGLANG_QWEN4_MEM_FRACTION=${qwen4_mem_fraction}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if [ -n "${qwen4_max_context:-}" ] && grep -q 'Environment="SGLANG_QWEN4_CONTEXT_LENGTH=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_CONTEXT_LENGTH=[0-9]*\"|Environment=\"SGLANG_QWEN4_CONTEXT_LENGTH=${qwen4_max_context}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if [ -n "${qwen4_chunked_prefill_size:-}" ] && grep -q 'Environment="SGLANG_QWEN4_CHUNKED_PREFILL_SIZE=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_CHUNKED_PREFILL_SIZE=[0-9]*\"|Environment=\"SGLANG_QWEN4_CHUNKED_PREFILL_SIZE=${qwen4_chunked_prefill_size}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if [ -n "${qwen4_max_running_requests:-}" ] && grep -q 'Environment="SGLANG_QWEN4_MAX_RUNNING_REQUESTS=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_MAX_RUNNING_REQUESTS=[0-9]*\"|Environment=\"SGLANG_QWEN4_MAX_RUNNING_REQUESTS=${qwen4_max_running_requests}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if [ -n "${qwen4_cg_max_bs:-}" ] && grep -q 'Environment="SGLANG_QWEN4_CUDA_GRAPH_MAX_BS=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_CUDA_GRAPH_MAX_BS=[0-9]*\"|Environment=\"SGLANG_QWEN4_CUDA_GRAPH_MAX_BS=${qwen4_cg_max_bs}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if grep -q 'Environment="SGLANG_QWEN4_PLE_ARGS=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_PLE_ARGS=[^\"]*\"|Environment=\"SGLANG_QWEN4_PLE_ARGS=${qwen4_ple_args}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if grep -q 'Environment="SGLANG_QWEN4_RADIX_ARGS=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_RADIX_ARGS=[^\"]*\"|Environment=\"SGLANG_QWEN4_RADIX_ARGS=${qwen4_radix_args}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if grep -q 'Environment="SGLANG_QWEN4_MAX_TOKENS_ARGS=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_MAX_TOKENS_ARGS=[^\"]*\"|Environment=\"SGLANG_QWEN4_MAX_TOKENS_ARGS=${qwen4_max_tokens_args}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if grep -q 'Environment="SGLANG_QWEN4_PREFILL_GRAPH_ARGS=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_PREFILL_GRAPH_ARGS=[^\"]*\"|Environment=\"SGLANG_QWEN4_PREFILL_GRAPH_ARGS=${qwen4_prefill_graph_args}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if grep -q 'Environment="SGLANG_QWEN4_SPECULATIVE_ARGS=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_SPECULATIVE_ARGS=[^\"]*\"|Environment=\"SGLANG_QWEN4_SPECULATIVE_ARGS=${qwen4_speculative_args}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+            if [ -n "${qwen4_mamba_args:-}" ] && grep -q 'Environment="SGLANG_QWEN4_MAMBA_ARGS=' "${dest_dir}/sglang-qwen4-35b-a3b.service"; then
+                sed -i \
+                    "s|Environment=\"SGLANG_QWEN4_MAMBA_ARGS=[^\"]*\"|Environment=\"SGLANG_QWEN4_MAMBA_ARGS=${qwen4_mamba_args}\"|" \
+                    "${dest_dir}/sglang-qwen4-35b-a3b.service"
+            fi
+        fi
+    done
+
     # Wire valid CUDA_HOME (system /opt/cuda, /usr/local/cuda, or synthesized venv cuda-home) into SGLang units
     # and disable CUDA VMM expandable_segments on WSL2 GPU-PV where cuMemMap conflicts with CUDA graphs.
     local resolved_sglang_cuda_home=""
     resolved_sglang_cuda_home="$(resolve_sglang_cuda_home "${STACK_DIR}" 2>/dev/null || true)"
     for dest_dir in "${systemd_dest}" "${backend_env_dir}"; do
         local sgl_unit=""
-        for sgl_unit in sglang-ornith-1.5-35b.service sglang-qwen3.8-27b.service sglang-ornith-1.5-9b.service; do
+        for sgl_unit in sglang-ornith-1.5-35b.service sglang-qwen3.8-27b.service sglang-ornith-1.5-9b.service sglang-qwen4-35b-a3b.service; do
             if [ -f "${dest_dir}/${sgl_unit}" ]; then
                 if [ -n "${resolved_sglang_cuda_home}" ] && grep -q '^Environment="CUDA_HOME=' "${dest_dir}/${sgl_unit}"; then
                     sed -i \
@@ -3766,7 +4196,38 @@ install_opencode_global() {
             echo "  [DRY-RUN] Would ensure ${backend_env_dir}/env exists for backend services"
             echo "  [DRY-RUN] Would probe GPU hardware via scripts/gpu_probe.sh and save to ${backend_env_dir}/gpu_profile.json"
             echo "  [DRY-RUN] Would update ${backend_env_dir}/env with PROBED_* sizing parameters"
-            verify_or_acquire_model_weights "ornith-ai/Ornith-1.5-35B-A3B-NVFP4" "${backend_env_dir}"
+            local dry_run_model_path="ornith-ai/Ornith-1.5-35B-A3B-NVFP4"
+            local dry_q4_supported="true"
+            if is_qwen4_model "${SGLANG_MODEL:-}"; then
+                dry_run_model_path="$(resolve_qwen4_model_path "${SGLANG_MODEL}")"
+                if [ -x "${SCRIPT_DIR}/scripts/gpu_probe.sh" ]; then
+                    local dry_q4_profile=""
+                    dry_q4_profile="$("${SCRIPT_DIR}/scripts/gpu_probe.sh" --model "${SGLANG_MODEL}" ${OVERRIDE_GPU:+--override-gpu "$OVERRIDE_GPU"} ${TARGET_CONTEXT:+--target-context "$TARGET_CONTEXT"} 2>/dev/null || true)"
+                    if [ -n "$dry_q4_profile" ]; then
+                        echo "  [DRY-RUN] Probed Qwen4 profile: ${dry_q4_profile}"
+                        local dry_q4_reason=""
+                        local dry_q4_warnings=""
+                        dry_q4_supported="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); m=d.get('model_sizing', {}).get('qwen4-35b-a3b', d); print('true' if m.get('supported', True) else 'false')" "$dry_q4_profile" 2>/dev/null || echo "true")"
+                        dry_q4_reason="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); m=d.get('model_sizing', {}).get('qwen4-35b-a3b', d); print(m.get('unsupported_reason', '') or '')" "$dry_q4_profile" 2>/dev/null || true)"
+                        dry_q4_warnings="$(python3 -c "import json, sys; d=json.loads(sys.argv[1]); m=d.get('model_sizing', {}).get('qwen4-35b-a3b', d); print('\n'.join(m.get('warnings', d.get('warnings', [])) or []))" "$dry_q4_profile" 2>/dev/null || true)"
+                        if [ -n "$dry_q4_warnings" ]; then
+                            while IFS= read -r _dw; do
+                                [ -n "$_dw" ] && echo "  ⚠️  ${_dw}"
+                            done <<< "$dry_q4_warnings"
+                        fi
+                        if [ "$dry_q4_supported" != "true" ]; then
+                            echo "  ❌ [DRY-RUN] Qwen4-35B-A3B unsupported on this hardware: ${dry_q4_reason:-requires >=32 GB GPU VRAM}"
+                            if [ "${FORCE_UNSUPPORTED_VRAM:-false}" != true ] && [ "${FORCE_UNSUPPORTED_VRAM:-0}" != "1" ]; then
+                                echo "      [DRY-RUN] Would refuse weight download and sglang-qwen4-35b-a3b.service startup (pass --force-unsupported-vram to override)."
+                            fi
+                        fi
+                    fi
+                fi
+                check_sglang_qwen4_compatibility || true
+            fi
+            if [ "${dry_q4_supported:-true}" = "true" ] || [ "${FORCE_UNSUPPORTED_VRAM:-false}" = true ] || [ "${FORCE_UNSUPPORTED_VRAM:-0}" = "1" ]; then
+                verify_or_acquire_model_weights "${dry_run_model_path}" "${backend_env_dir}"
+            fi
             echo "  [DRY-RUN] Would probe GPU hardware and deploy systemd user units to ${systemd_dest}/"
         fi
         echo "  [DRY-RUN] Would prune legacy launchers in ${USER_HOME}/.local/bin/"
@@ -3792,7 +4253,9 @@ install_opencode_global() {
     rm -f "${opencode_dest}/agents/compaction.md" "${opencode_dest}/agents/summary.md"
 
     local model_profile_arg=()
-    if [ "$SGLANG_MODEL" = "qwen-3.8-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen3.8" ] || [ "$SGLANG_MODEL" = "qwen3.8-27b" ] || [ "$SGLANG_MODEL" = "27b-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen-3.8-q6" ] || [ "$SGLANG_MODEL" = "27b-q6" ]; then
+    if is_qwen4_model "$SGLANG_MODEL"; then
+        model_profile_arg=(--model-profile "qwen4-35b-a3b")
+    elif [ "$SGLANG_MODEL" = "qwen-3.8-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen3.8" ] || [ "$SGLANG_MODEL" = "qwen3.8-27b" ] || [ "$SGLANG_MODEL" = "27b-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen-3.8-q6" ] || [ "$SGLANG_MODEL" = "27b-q6" ]; then
         model_profile_arg=(--model-profile "qwen3.8-27b")
     elif [ "$SGLANG_MODEL" = "ornith-9b" ] || [ "$SGLANG_MODEL" = "ornith-1.5-9b" ]; then
         model_profile_arg=(--model-profile "ornith-1.5-9b")
@@ -4093,7 +4556,9 @@ install_opencode_local() {
     rm -f "${dest_opencode}/agents/compaction.md" "${dest_opencode}/agents/summary.md"
 
     local model_profile_arg=()
-    if [ "$SGLANG_MODEL" = "qwen-3.8-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen3.8" ] || [ "$SGLANG_MODEL" = "qwen3.8-27b" ] || [ "$SGLANG_MODEL" = "27b-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen-3.8-q6" ] || [ "$SGLANG_MODEL" = "27b-q6" ]; then
+    if is_qwen4_model "$SGLANG_MODEL"; then
+        model_profile_arg=(--model-profile "qwen4-35b-a3b")
+    elif [ "$SGLANG_MODEL" = "qwen-3.8-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen3.8" ] || [ "$SGLANG_MODEL" = "qwen3.8-27b" ] || [ "$SGLANG_MODEL" = "27b-nvfp4" ] || [ "$SGLANG_MODEL" = "qwen-3.8-q6" ] || [ "$SGLANG_MODEL" = "27b-q6" ]; then
         model_profile_arg=(--model-profile "qwen3.8-27b")
     elif [ "$SGLANG_MODEL" = "ornith-9b" ] || [ "$SGLANG_MODEL" = "ornith-1.5-9b" ]; then
         model_profile_arg=(--model-profile "ornith-1.5-9b")

@@ -661,7 +661,7 @@ class TestModelCompilerAndProfiles(unittest.TestCase):
         # local-sglang provider models (canonical served_model_names only, no stale aliases)
         sglang_prov = providers["local-sglang"]
         sglang_models = sglang_prov.get("models", {})
-        self.assertEqual(set(sglang_models.keys()), {"qwen3.8-27b", "ornith-1.5-35b", "ornith-1.5-9b"})
+        self.assertEqual(set(sglang_models.keys()), {"qwen3.8-27b", "ornith-1.5-35b", "ornith-1.5-9b", "qwen4-35b-a3b"})
 
         qwen38_27b = sglang_models["qwen3.8-27b"]
         self.assertEqual(qwen38_27b.get("name"), "Qwen3.8-27B-NVFP4")
@@ -671,6 +671,16 @@ class TestModelCompilerAndProfiles(unittest.TestCase):
         self.assertGreaterEqual(qwen38_27b.get("output", 0), 32768)
         self.assertEqual(qwen38_27b.get("modalities"), {"input": ["text", "image"], "output": ["text"]})
         self.assertIn("high", qwen38_27b.get("variants", {}))
+
+        qwen4 = sglang_models["qwen4-35b-a3b"]
+        self.assertEqual(qwen4.get("name"), "Qwen4-35B-A3B-NVFP4")
+        self.assertEqual(qwen4.get("context", 0), 1048576)
+        self.assertEqual(qwen4.get("output", 0), 32768)
+        self.assertEqual(qwen4.get("modalities"), {"input": ["text", "image"], "output": ["text"]})
+        self.assertEqual(set(qwen4.get("variants", {}).keys()), {"xhigh", "high", "low", "off"})
+        for vcfg in qwen4["variants"].values():
+            self.assertIn("reasoningEffort", vcfg)
+            self.assertNotIn("thinkingBudget", vcfg)
 
     def test_core_manifest_profiles_and_baseline_default(self) -> None:
         """Verify core/manifest.json preserves ornith baseline as default while declaring selectable profiles."""
@@ -870,6 +880,18 @@ class TestModelCompilerAndProfiles(unittest.TestCase):
             worker_q6 = (out_q6 / "worker.md").read_text(encoding="utf-8")
             self.assertIn("model: local-sglang/qwen3.8-27b", worker_q6)
 
+            # 6. Qwen4 profiles (canonical + aliases) -> heavy/workhorse use qwen4-35b-a3b, fast stays ornith-1.5-9b
+            for q4_prof in ("qwen4-35b-a3b", "qwen4", "qwen4-fp8"):
+                out_q4 = base_dir / f"agents_{q4_prof}"
+                compile_agents(core_dir=self.core_dir, target_runtime="opencode", output_dir=out_q4, model_profile=q4_prof)
+                worker_q4 = (out_q4 / "worker.md").read_text(encoding="utf-8")
+                supreme_q4 = (out_q4 / "supreme-orchestrator.md").read_text(encoding="utf-8")
+                scout_q4 = (out_q4 / "scout.md").read_text(encoding="utf-8")
+                self.assertIn("model: local-sglang/qwen4-35b-a3b", worker_q4)
+                self.assertIn("model: local-sglang/qwen4-35b-a3b", supreme_q4)
+                self.assertIn("variant: high", supreme_q4)
+                self.assertIn("model: local-sglang/ornith-1.5-9b", scout_q4)
+
     def test_install_sh_help_documents_sglang_model_flag(self) -> None:
         """Verify install.sh --help exposes --sglang-model flag and profile options."""
         res = subprocess.run(
@@ -884,6 +906,9 @@ class TestModelCompilerAndProfiles(unittest.TestCase):
         self.assertIn("qwen3.8-27b", res.stdout)
         self.assertIn("27b-nvfp4", res.stdout)
         self.assertIn("27b-q6", res.stdout)
+        self.assertIn("qwen4", res.stdout)
+        self.assertIn("qwen4-fp8", res.stdout)
+        self.assertIn("qwen4-bf16", res.stdout)
 
     def test_quickstart_documentation_and_readme_link(self) -> None:
         """Verify docs/QUICKSTART.md exists, is linked from README.md, and covers multi-runtime surfaces (Issue #19)."""

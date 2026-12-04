@@ -92,6 +92,34 @@
               "thinkingBudget": 4096
             }
           }
+        },
+        "qwen4-35b-a3b": {
+          "name": "Qwen4-35B-A3B-NVFP4",
+          "context": 1048576,
+          "output": 32768,
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "variants": {
+            "xhigh": {
+              "reasoningEffort": "xhigh"
+            },
+            "high": {
+              "reasoningEffort": "high"
+            },
+            "low": {
+              "reasoningEffort": "low"
+            },
+            "off": {
+              "reasoningEffort": "off"
+            }
+          }
         }
       }
     },

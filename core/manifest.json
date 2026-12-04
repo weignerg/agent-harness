@@ -50,6 +50,36 @@
       "heavy": "local-sglang/ornith-1.5-9b",
       "workhorse": "local-sglang/ornith-1.5-9b",
       "fast": "local-sglang/ornith-1.5-9b"
+    },
+    "qwen4-35b-a3b": {
+      "heavy": "local-sglang/qwen4-35b-a3b",
+      "workhorse": "local-sglang/qwen4-35b-a3b",
+      "fast": "local-sglang/ornith-1.5-9b"
+    },
+    "qwen4": {
+      "heavy": "local-sglang/qwen4-35b-a3b",
+      "workhorse": "local-sglang/qwen4-35b-a3b",
+      "fast": "local-sglang/ornith-1.5-9b"
+    },
+    "qwen4-35b": {
+      "heavy": "local-sglang/qwen4-35b-a3b",
+      "workhorse": "local-sglang/qwen4-35b-a3b",
+      "fast": "local-sglang/ornith-1.5-9b"
+    },
+    "qwen4-nvfp4": {
+      "heavy": "local-sglang/qwen4-35b-a3b",
+      "workhorse": "local-sglang/qwen4-35b-a3b",
+      "fast": "local-sglang/ornith-1.5-9b"
+    },
+    "qwen4-fp8": {
+      "heavy": "local-sglang/qwen4-35b-a3b",
+      "workhorse": "local-sglang/qwen4-35b-a3b",
+      "fast": "local-sglang/ornith-1.5-9b"
+    },
+    "qwen4-bf16": {
+      "heavy": "local-sglang/qwen4-35b-a3b",
+      "workhorse": "local-sglang/qwen4-35b-a3b",
+      "fast": "local-sglang/ornith-1.5-9b"
     }
   },
   "default_model_profile": "ornith-1.5-35b",

@@ -131,20 +131,161 @@ else
     fail "--fallback-step --no-restart"
 fi
 
-# 13. All 3 systemd units wired to context_length.state, handler, and unbraced fallback vars
+# 13. All 4 systemd units wired to context_length.state, handler, and unbraced fallback vars
 for U in \
     "$R/config/systemd/sglang-ornith-1.5-35b.service" \
     "$R/config/systemd/sglang-ornith-1.5-9b.service" \
-    "$R/config/systemd/sglang-qwen3.8-27b.service"; do
+    "$R/config/systemd/sglang-qwen3.8-27b.service" \
+    "$R/config/systemd/sglang-qwen4-35b-a3b.service"; do
     b="$(basename "$U")"
     if grep -q 'ExecStopPost=.*sglang_oom_handler.sh' "$U" && \
        grep -q 'context_length.state' "$U" && \
-       grep -qE '\$SGLANG_(35B|27B|9B)_PREFILL_GRAPH_ARGS' "$U" && \
-       grep -qE '\$SGLANG_(35B|27B|9B)_MAMBA_ARGS' "$U"; then
+       grep -qE '\$SGLANG_(35B|27B|9B|QWEN4)_PREFILL_GRAPH_ARGS' "$U" && \
+       grep -qE '\$SGLANG_(35B|27B|9B|QWEN4)_MAMBA_ARGS' "$U"; then
         pass "${b} wired to handler, state file, and unbraced fallback vars"
     else
         fail "${b} wiring"
     fi
 done
+
+# 14. Qwen4 precedence regression test (*qwen4* must match BEFORE *qwen*)
+rm -f "$S" "$T/calls"
+if SGLANG_PRIMARY_MODEL=local-sglang/qwen4-35b-a3b "$H" --status-all | grep -q '^service=sglang-qwen4-35b-a3b.service ' && \
+   SGLANG_PRIMARY_MODEL=local-sglang/qwen4-35b-a3b "$H" --status-all | grep -q 'speculative=enabled'; then
+    pass "Qwen4 precedence: SGLANG_PRIMARY_MODEL=local-sglang/qwen4-35b-a3b -> sglang-qwen4-35b-a3b.service (QWEN4 tag)"
+else
+    fail "Qwen4 precedence over *qwen*"
+fi
+
+# 15. Full 4-stage Qwen4 progressive OOM ladder
+rm -f "$S" "$T/calls"
+# Stage 1: disable MTP (writes explicit empty override SGLANG_QWEN4_SPECULATIVE_ARGS="")
+OOM_FORCE=1 SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" >/dev/null
+if grep -qx 'SGLANG_QWEN4_SPECULATIVE_ARGS=""' "$S" && \
+   SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" --status-all | grep -q 'speculative=disabled prefill_graph=enabled mamba_cache=auto decode_cg_bs=8' && \
+   grep -q -- '--user --no-block restart sglang-qwen4-35b-a3b.service' "$T/calls"; then
+    pass "Qwen4 Stage 1: disables MTP via SGLANG_QWEN4_SPECULATIVE_ARGS=\"\" (keeps prefill, mamba=auto, 256k)"
+else
+    fail "Qwen4 Stage 1 MTP disable"
+fi
+
+# Stage 2: disable prefill CUDA graph using --cuda-graph-backend-prefill disabled
+OOM_FORCE=1 SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" >/dev/null
+if grep -q 'SGLANG_QWEN4_PREFILL_GRAPH_ARGS="--cuda-graph-backend-prefill disabled"' "$S" && \
+   SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" --status-all | grep -q 'speculative=disabled prefill_graph=--cuda-graph-backend-prefill disabled mamba_cache=auto'; then
+    pass "Qwen4 Stage 2: disables prefill CUDA graph via --cuda-graph-backend-prefill disabled"
+else
+    fail "Qwen4 Stage 2 prefill CUDA graph disable"
+fi
+
+# Stage 3: Mamba cache 8 -> 5 -> 3 with --mamba-ssm-dtype bfloat16 and decode_cg_bs=4 at 3
+OOM_FORCE=1 SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" >/dev/null
+if grep -q 'SGLANG_QWEN4_MAMBA_ARGS="--max-mamba-cache-size 8 --mamba-radix-cache-strategy extra_buffer --mamba-ssm-dtype bfloat16"' "$S"; then
+    pass "Qwen4 Stage 3a: Mamba cache -> 8 (bfloat16)"
+else
+    fail "Qwen4 Stage 3a Mamba 8 bfloat16"
+fi
+OOM_FORCE=1 SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" >/dev/null
+OOM_FORCE=1 SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" >/dev/null
+if grep -q 'SGLANG_QWEN4_MAMBA_ARGS="--max-mamba-cache-size 3 --mamba-radix-cache-strategy extra_buffer --mamba-ssm-dtype bfloat16"' "$S" && \
+   grep -qx 'SGLANG_QWEN4_CUDA_GRAPH_MAX_BS=4' "$S"; then
+    pass "Qwen4 Stage 3c: Mamba cache -> 3 (bfloat16) + SGLANG_QWEN4_CUDA_GRAPH_MAX_BS=4"
+else
+    fail "Qwen4 Stage 3c Mamba 3 + bs=4"
+fi
+
+# State file with Qwen4 overrides must remain cleanly bash-sourceable
+if bash -n "$S" && bash -c "source '$S'" 2>/dev/null; then
+    pass "Qwen4 context_length.state sources cleanly in bash"
+else
+    fail "Qwen4 context_length.state bash syntax"
+fi
+
+# Stage 4: Context length + max-total-tokens step-down down to 8192 floor
+for expected_ctx in 131072 65536 32768 16384 8192; do
+    OOM_FORCE=1 SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" >/dev/null
+    actual_ctx="$(SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" --status)"
+    if [ "$actual_ctx" != "$expected_ctx" ]; then
+        fail "Qwen4 Stage 4 expected context ${expected_ctx}, got ${actual_ctx}"
+    fi
+done
+if grep -qx 'SGLANG_QWEN4_CONTEXT_LENGTH=8192' "$S" && grep -q 'SGLANG_QWEN4_MAX_TOKENS_ARGS="--max-total-tokens 8192"' "$S"; then
+    pass "Qwen4 Stage 4: stepped context & --max-total-tokens down to 8192"
+else
+    fail "Qwen4 Stage 4 context/max-tokens step-down"
+fi
+
+# Floor at 8192 returns exit code 1 with no restart loop
+rm -f "$T/calls"
+OOM_FORCE=1 SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" >/dev/null 2>&1; rc=$?
+if [ "$rc" -eq 1 ] && [ ! -e "$T/calls" ]; then
+    pass "Qwen4 floor at 8192 halts cleanly without restart loop"
+else
+    fail "Qwen4 floor at 8192 (rc=$rc)"
+fi
+
+# 16. Non-OOM startup errors (missing tiktoken / unrecognized PR #55182 args) ignored
+rm -f "$S" "$T/calls"
+echo "ModuleNotFoundError: No module named 'tiktoken'" > "$T/log"
+OPENCODE_OOM_LOG="$T/log" SERVICE_RESULT=exit-code SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" >/dev/null
+if [ ! -e "$S" ] && [ ! -e "$T/calls" ]; then
+    pass "Qwen4 non-OOM filter ignores ModuleNotFoundError: tiktoken"
+else
+    fail "Qwen4 non-OOM filter tiktoken"
+fi
+
+echo "error: unrecognized arguments: --ple-offload-embedding" > "$T/log"
+OPENCODE_OOM_LOG="$T/log" SERVICE_RESULT=exit-code SGLANG_SERVICE=sglang-qwen4-35b-a3b.service "$H" >/dev/null
+if [ ! -e "$S" ] && [ ! -e "$T/calls" ]; then
+    pass "Qwen4 non-OOM filter ignores unrecognized arguments: --ple-offload-embedding"
+else
+    fail "Qwen4 non-OOM filter unrecognized arguments"
+fi
+
+# 17. RTX 5090 32 GB env-baseline regression: prefill already disabled & context=16384 in env
+rm -f "$S" "$T/calls"
+mkdir -p "$HOME/.config/opencode-backends"
+cat > "$HOME/.config/opencode-backends/env" <<'EOF'
+SGLANG_PRIMARY_MODEL="RadixArk/Qwen4-35B-A3B-NVFP4"
+SGLANG_QWEN4_CONTEXT_LENGTH=16384
+SGLANG_QWEN4_PREFILL_GRAPH_ARGS="--cuda-graph-backend-prefill disabled"
+SGLANG_QWEN4_MAX_TOKENS_ARGS="--max-total-tokens 16384"
+SGLANG_QWEN4_CUDA_GRAPH_MAX_BS=4
+EOF
+
+# Case-insensitive HF repo ID routing from env
+if "$H" --status-all | grep -q '^service=sglang-qwen4-35b-a3b.service ' && \
+   "$H" --status | grep -qx '16384'; then
+    pass "Qwen4 mixed-case HF repo ID in env routes to sglang-qwen4-35b-a3b.service and reads 16384 baseline"
+else
+    fail "Qwen4 mixed-case HF repo ID / env baseline"
+fi
+
+# Step 1: disable MTP; Step 2: skips prefill (already disabled in env!) -> Mamba 8; Steps 3-4: Mamba 5, 3; Step 5: 16384 -> 8192
+OOM_FORCE=1 "$H" >/dev/null # MTP disabled
+OOM_FORCE=1 "$H" >/dev/null # Mamba 8 (skipped redundant prefill step!)
+if grep -q 'SGLANG_QWEN4_MAMBA_ARGS="--max-mamba-cache-size 8 ' "$S" && \
+   ! grep -q '^SGLANG_QWEN4_PREFILL_GRAPH_ARGS=' "$S"; then
+    pass "Qwen4 RTX 5090 skips redundant prefill disable when already disabled in env"
+else
+    fail "Qwen4 RTX 5090 prefill skip"
+fi
+OOM_FORCE=1 "$H" >/dev/null # Mamba 5
+OOM_FORCE=1 "$H" >/dev/null # Mamba 3
+OOM_FORCE=1 "$H" >/dev/null # 16384 -> 8192 (NOT 131072!)
+if [ "$("$H" --status)" = "8192" ] && grep -qx 'SGLANG_QWEN4_CONTEXT_LENGTH=8192' "$S"; then
+    pass "Qwen4 RTX 5090 steps context 16384 -> 8192 without jumping up to 131072"
+else
+    fail "Qwen4 RTX 5090 context step (got $("$H" --status))"
+fi
+
+# --reset removes QWEN4 state keys so probed 16384 baseline from env is restored
+"$H" --reset >/dev/null
+if [ "$("$H" --status)" = "16384" ] && ! grep -q '^SGLANG_QWEN4_CONTEXT_LENGTH=' "$S" 2>/dev/null; then
+    pass "Qwen4 --reset restores probed 16384 env baseline instead of overwriting with 262144"
+else
+    fail "Qwen4 --reset env baseline (got $("$H" --status))"
+fi
+rm -f "$HOME/.config/opencode-backends/env"
 
 echo "RESULTS: $P passed, $F failed"; [ $F -eq 0 ]

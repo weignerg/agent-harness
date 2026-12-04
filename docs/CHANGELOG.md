@@ -7,6 +7,17 @@ All notable changes to this project are documented in this file. The format is b
 This changelog covers releases **v0.4.0 through v0.7.9**. For the full history of earlier
 versions, see [Earlier releases (v0.1.0–v0.3.0)](#earlier-releases-v010v030) below.
 
+## [Unreleased]
+
+### Added
+- **Optional Qwen4-35B-A3B local SGLang backend integration (#91)** (`config/models/models_catalog.json`, `core/manifest.json`, `config/opencode/opencode.json`, `config/systemd/sglang-qwen4-35b-a3b.service`, `harness/hardware/probe.py`, `scripts/gpu_probe.sh`, `harness/installer/config_sync.py`, `harness/installer/compiler.py`, `harness/installer/manifest.py`, `harness/orchestrator/model_proxy.py`, `scripts/sglang_oom_handler.sh`, `install.sh`, `uninstall.sh`, `scripts/harness_diagnostics.sh`):
+  - Added optional `qwen4-35b-a3b` model profile (`--sglang-model qwen4` / `qwen4-nvfp4` -> `RadixArk/Qwen4-35B-A3B-NVFP4`, `qwen4-fp8` -> `Qwen/Qwen4-35B-A3B-FP8`, `qwen4-bf16` -> `Qwen/Qwen4-35B-A3B`) while keeping `ornith-1.5-35b` as the default profile.
+  - Added `sglang-qwen4-35b-a3b.service` using verified SGLang PR #55182 flags (`--trust-remote-code`, `--tool-call-parser qwen4`, `--reasoning-parser qwen4`, `--qsa-indexer-dtype fp8_e4m3`, `--linear-attn-prefill-backend flashinfer`, `--linear-attn-decode-backend flashinfer`, `--mamba-ssm-dtype bfloat16`, per-stage CUDA graph controls, PLE embedding offload, and NEXTN MTP).
+  - Added precision-aware VRAM/host-RAM hardware sizing across 32 GB (RTX 5090 PLE offload recipe), 48 GB, 64 GB, 96 GB+, and 128 GB unified tiers, WSL2 pinned-RAM warnings, unsupported `<32 GB` VRAM/RAM refusal guard (`--force-unsupported-vram` override), and non-destructive PR #55182 / `tiktoken` / `transformers>=5.19.0` preflight.
+  - Added Qwen4 OpenCode model configuration with multimodal text+image input and native `xhigh`/`high`/`low`/`off` reasoning effort variants (no `thinkingBudget`).
+  - Upgraded `scripts/sglang_oom_handler.sh` with a 4-stage Qwen4 OOM fallback ladder (disable MTP -> disable prefill CUDA graphs -> step Mamba cache `8->5->3` in `bfloat16` -> step context & `--max-total-tokens` down to `8192`) and `*qwen4*` precedence before `*qwen*`.
+  - Fixed `scripts/gpu_probe.sh --format env` hardcoded `PROBED_KV_CACHE_DTYPE=nvfp4` bug to emit the probed `KV_DTYPE` (`auto` for Qwen4).
+
 ## [v0.7.9] - 2026-11-30
 
 ### Added & Fixed

@@ -33,6 +33,11 @@
 # (Qwen3.8-27B-NVFP4) is the designated fallback target for any unmatched selection:
 ./install.sh --sglang-model qwen3.8
 
+# Or install with Qwen4-35B-A3B MoE (optional; requires >=32 GB VRAM + SGLang PR #55182 + tiktoken):
+./install.sh --sglang-model qwen4       # RadixArk/Qwen4-35B-A3B-NVFP4 (>=32 GB VRAM; PLE offload on 32-48 GB)
+./install.sh --sglang-model qwen4-fp8   # Qwen/Qwen4-35B-A3B-FP8 (>=48 GB VRAM w/ PLE offload; >=80 GB pure GPU)
+./install.sh --sglang-model qwen4-bf16  # Qwen/Qwen4-35B-A3B (>=80 GB VRAM)
+
 # Install with T3 Code (t3 serve) web UI server on port 3773:
 ./install.sh --with-t3
 

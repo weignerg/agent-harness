@@ -19,7 +19,7 @@ need '--context-length (262144|\$\{?SGLANG_CONTEXT_LENGTH)' "256k context (defau
 need 'Environment="SGLANG_CONTEXT_LENGTH=262144"' "explicit SGLANG_CONTEXT_LENGTH default"
 need 'PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True' "expandable_segments allocator"
 need 'CUDA_HOME=/opt/cuda' "CUDA_HOME"
-for _su in "$R/config/systemd/sglang-ornith-1.5-35b.service" "$R/config/systemd/sglang-ornith-1.5-9b.service" "$R/config/systemd/sglang-qwen3.8-27b.service"; do
+for _su in "$R/config/systemd/sglang-ornith-1.5-35b.service" "$R/config/systemd/sglang-ornith-1.5-9b.service" "$R/config/systemd/sglang-qwen3.8-27b.service" "$R/config/systemd/sglang-qwen4-35b-a3b.service"; do
     if grep -q 'opencode-sglang-stack/venv/bin' "$_su" && grep -q 'opencode-sglang-stack/cuda-home/bin' "$_su"; then
         pass "$(basename "$_su") PATH includes venv/bin and cuda-home/bin"
     else
@@ -30,15 +30,27 @@ for _su in "$R/config/systemd/sglang-ornith-1.5-35b.service" "$R/config/systemd/
     else
         fail "$(basename "$_su") missing CCCL CTK compatibility flags"
     fi
-    if grep -qE '\$SGLANG_(35B|27B|9B)_PREFILL_GRAPH_ARGS' "$_su" && \
+    if grep -qE '\$SGLANG_(35B|27B|9B|QWEN4)_PREFILL_GRAPH_ARGS' "$_su" && \
        grep -q -- '--cuda-graph-max-bs-decode' "$_su" && \
-       grep -qE '\$SGLANG_(35B|27B|9B)_MAMBA_ARGS' "$_su" && \
+       grep -qE '\$SGLANG_(35B|27B|9B|QWEN4)_MAMBA_ARGS' "$_su" && \
        ! grep -q -- '^ *--disable-prefill-cuda-graph' "$_su"; then
         pass "$(basename "$_su") uses adaptive prefill CUDA graph and Mamba cache defaults"
     else
         fail "$(basename "$_su") missing adaptive prefill CUDA graph or Mamba cache vars"
     fi
 done
+Q4="$R/config/systemd/sglang-qwen4-35b-a3b.service"
+if grep -q 'SGLANG_QWEN4_MODEL_PATH=RadixArk/Qwen4-35B-A3B-NVFP4' "$Q4" && \
+   grep -q -- '--trust-remote-code' "$Q4" && \
+   grep -q -- '--tool-call-parser qwen4' "$Q4" && \
+   grep -q -- '--reasoning-parser qwen4' "$Q4" && \
+   grep -q -- '--mamba-ssm-dtype bfloat16' "$Q4" && \
+   grep -q -- '--qsa-indexer-dtype fp8_e4m3' "$Q4" && \
+   ! grep -qE -- '(--disable-cuda-graph|--mamba-scheduler-strategy|--quantization|--kv-cache-dtype|nvidia/Qwen4)' "$Q4"; then
+    pass "sglang-qwen4-35b-a3b.service uses verified Qwen4 flags and zero forbidden flags"
+else
+    fail "sglang-qwen4-35b-a3b.service verified/forbidden flag check"
+fi
 if grep -qE -- '--context-length [0-9]+\$' "$U"; then fail "corrupted context-length string in template"; else pass "unbroken context-length parameter"; fi
 DEPLOYED="$HOME/.config/systemd/user/sglang-ornith-1.5-35b.service"
 if [ -f "$DEPLOYED" ]; then
@@ -49,7 +61,15 @@ Q27B="$R/config/systemd/sglang-qwen3.8-27b.service"
 if grep -q '^Environment="SGLANG_27B_MAMBA_ARGS="$' "$Q27B" && ! grep -q -- '--mamba-full-memory-ratio 4.59' "$Q27B"; then pass "qwen27b Mamba cache uses adaptive default without KV starvation"; else fail "qwen27b Mamba cache configuration"; fi
 grep -q 'local-sglang' "$R/config/opencode/opencode.json" && ! grep -q 'ornith-local' "$R/config/opencode/opencode.json" && grep -q '"baseURL": "http://127.0.0.1:30000/v1"' "$R/config/opencode/opencode.json" && grep -q '"apiKey": "EMPTY"' "$R/config/opencode/opencode.json" && pass "opencode.json provider direct to :30000" || fail "opencode provider"
 [ -s "$R/docs/inference_architecture.md" ] && grep -q 'eagle-3' "$R/docs/inference_architecture.md" && grep -q 'continuous batching' "$R/docs/inference_architecture.md" && pass "docs/inference_architecture.md present" || fail "architecture doc"
-if curl -sf --max-time 2 http://127.0.0.1:30000/v1/models -o /tmp/_models.json 2>/dev/null; then
-    grep -qE '"max_model_len": *(262144|131072|65536)' /tmp/_models.json && pass "live /v1/models reports valid context" || fail "live max_model_len"
+if curl -sf --max-time 2 http://127.0.0.1:30001/v1/models -o /tmp/_models.json 2>/dev/null; then
+    grep -qE '"max_model_len": *(1048576|262144|131072|65536|32768|16384)' /tmp/_models.json && pass "live backend /v1/models reports valid context" || fail "live max_model_len"
+elif curl -sf --max-time 2 http://127.0.0.1:30000/v1/models -o /tmp/_models.json 2>/dev/null; then
+    if grep -q '"max_model_len":' /tmp/_models.json; then
+        grep -qE '"max_model_len": *(1048576|262144|131072|65536|32768|16384)' /tmp/_models.json && pass "live /v1/models reports valid context" || fail "live max_model_len"
+    elif grep -q '"owned_by": *"local-sglang"' /tmp/_models.json; then
+        pass "live model-proxy /v1/models active on :30000 (backend idle)"
+    else
+        fail "live max_model_len"
+    fi
 else echo "  ℹ️  SGLang not running; live /v1/models check skipped"; fi
 echo "RESULTS: $P passed, $F failed"; [ $F -eq 0 ]

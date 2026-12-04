@@ -24,11 +24,11 @@ echo "==========================================================================
 SERVICE_FILES=("$CONFIG_DIR"/*.service)
 NUM_FILES=${#SERVICE_FILES[@]}
 echo "[CHECK 1] Found ${NUM_FILES} service unit files in ${CONFIG_DIR}."
-if [ "$NUM_FILES" -ne 7 ]; then
-    echo "❌ FAIL: Expected exactly 7 service files, found ${NUM_FILES}."
+if [ "$NUM_FILES" -ne 8 ]; then
+    echo "❌ FAIL: Expected exactly 8 service files, found ${NUM_FILES}."
     exit 1
 fi
-echo "✅ Passed: Exactly 7 service files found."
+echo "✅ Passed: Exactly 8 service files found."
 
 # 2. Check for forbidden Environment="HF_TOKEN="
 echo "[CHECK 2] Scanning for forbidden 'Environment=\"HF_TOKEN=\"' overrides..."
@@ -152,7 +152,7 @@ echo "✅ Passed: SGLang units specify adaptive prefill CUDA graph defaults, opt
 
 # 9. Check MAMBA_ARGS adaptive defaults, quoting, and KV cache protection
 echo "[CHECK 9] Verifying SGLANG_*_MAMBA_ARGS adaptive defaults, fallback quoting, and KV cache protection..."
-if grep -qE 'SGLANG_(35B|27B|9B)_MAMBA_ARGS=--[a-z]' "$INSTALL_SCRIPT"; then
+if grep -qE 'SGLANG_(35B|27B|9B|QWEN4)_MAMBA_ARGS=--[a-z]' "$INSTALL_SCRIPT"; then
     echo "❌ FAIL: install.sh contains unquoted SGLANG_*_MAMBA_ARGS"
     exit 1
 fi
@@ -160,10 +160,12 @@ if grep -q -- '--mamba-full-memory-ratio 4.59' "$QWEN27B_FILE" "$INSTALL_SCRIPT"
     echo "❌ FAIL: Found KV-starving --mamba-full-memory-ratio 4.59 in service or installer"
     exit 1
 fi
+QWEN4_FILE="${CONFIG_DIR}/sglang-qwen4-35b-a3b.service"
 if ! grep -q '^Environment="SGLANG_27B_MAMBA_ARGS="$' "$QWEN27B_FILE" || \
    ! grep -q '^Environment="SGLANG_35B_MAMBA_ARGS="$' "${CONFIG_DIR}/sglang-ornith-1.5-35b.service" || \
-   ! grep -q '^Environment="SGLANG_9B_MAMBA_ARGS="$' "${CONFIG_DIR}/sglang-ornith-1.5-9b.service"; then
-    echo "❌ FAIL: All 3 SGLang units must default to empty SGLANG_*_MAMBA_ARGS (SGLang auto default with progressive fallback)"
+   ! grep -q '^Environment="SGLANG_9B_MAMBA_ARGS="$' "${CONFIG_DIR}/sglang-ornith-1.5-9b.service" || \
+   ! grep -q '^Environment="SGLANG_QWEN4_MAMBA_ARGS="$' "$QWEN4_FILE"; then
+    echo "❌ FAIL: All 4 SGLang units must default to empty SGLANG_*_MAMBA_ARGS (SGLang auto default with progressive fallback)"
     exit 1
 fi
 if ! grep -q 'MAMBA_LADDER=(8 5 3)' "${SCRIPT_DIR}/scripts/sglang_oom_handler.sh"; then
@@ -207,7 +209,7 @@ if ! grep -q '^Environment="SGLANG_9B_CPU_OFFLOAD_ARGS="$' "$ORNITH9B_FILE"; the
     echo "❌ FAIL: sglang-ornith-1.5-9b.service missing default Environment=\"SGLANG_9B_CPU_OFFLOAD_ARGS=\""
     exit 1
 fi
-if ! grep -q 'SGLANG_BACKEND_PORT=30001' "$ORNITH_FILE" || ! grep -q 'SGLANG_BACKEND_PORT=30001' "$QWEN27B_FILE" || ! grep -q 'SGLANG_BACKEND_PORT=30001' "$ORNITH9B_FILE"; then
+if ! grep -q 'SGLANG_BACKEND_PORT=30001' "$ORNITH_FILE" || ! grep -q 'SGLANG_BACKEND_PORT=30001' "$QWEN27B_FILE" || ! grep -q 'SGLANG_BACKEND_PORT=30001' "$ORNITH9B_FILE" || ! grep -q 'SGLANG_BACKEND_PORT=30001' "$QWEN4_FILE"; then
     echo "❌ FAIL: One or more SGLang units missing SGLANG_BACKEND_PORT=30001"
     exit 1
 fi
@@ -215,7 +217,41 @@ if ! grep -q 'harness.orchestrator.model_proxy' "$PROXY_FILE" || ! grep -q -- '-
     echo "❌ FAIL: opencode-model-proxy.service missing expected ExecStart flags"
     exit 1
 fi
-echo "✅ Passed: Standardized SGLang units (35B, 27B, 9B) and opencode-model-proxy.service validated."
+echo "✅ Passed: Standardized SGLang units (35B, 27B, 9B, Qwen4) and opencode-model-proxy.service validated."
+
+# 11. Check Qwen4-35B-A3B unit verified flags and absence of forbidden flags (Issue #91)
+echo "[CHECK 11] Verifying sglang-qwen4-35b-a3b.service verified SGLang PR #55182 flags..."
+if ! grep -q 'SGLANG_QWEN4_MODEL_PATH=RadixArk/Qwen4-35B-A3B-NVFP4' "$QWEN4_FILE"; then
+    echo "❌ FAIL: sglang-qwen4-35b-a3b.service missing SGLANG_QWEN4_MODEL_PATH=RadixArk/Qwen4-35B-A3B-NVFP4"
+    exit 1
+fi
+for forbidden in "--disable-cuda-graph" "--mamba-scheduler-strategy" "--quantization" "--kv-cache-dtype" "nvidia/Qwen4"; do
+    if grep -q -- "$forbidden" "$QWEN4_FILE"; then
+        echo "❌ FAIL: sglang-qwen4-35b-a3b.service contains forbidden flag/path: ${forbidden}"
+        exit 1
+    fi
+done
+for required in \
+    "--trust-remote-code" \
+    "--tool-call-parser qwen4" \
+    "--reasoning-parser qwen4" \
+    "--qsa-indexer-dtype fp8_e4m3" \
+    "--linear-attn-prefill-backend flashinfer" \
+    "--linear-attn-decode-backend flashinfer" \
+    "--mamba-ssm-dtype bfloat16" \
+    "--cuda-graph-max-bs-decode" \
+    '$SGLANG_QWEN4_PLE_ARGS' \
+    '$SGLANG_QWEN4_RADIX_ARGS' \
+    '$SGLANG_QWEN4_MAX_TOKENS_ARGS' \
+    '$SGLANG_QWEN4_PREFILL_GRAPH_ARGS' \
+    '$SGLANG_QWEN4_MAMBA_ARGS' \
+    '$SGLANG_QWEN4_SPECULATIVE_ARGS'; do
+    if ! grep -Fq -- "$required" "$QWEN4_FILE"; then
+        echo "❌ FAIL: sglang-qwen4-35b-a3b.service missing required token: ${required}"
+        exit 1
+    fi
+done
+echo "✅ Passed: sglang-qwen4-35b-a3b.service specifies only verified PR #55182 flags and zero forbidden flags."
 
 echo "================================================================================"
 echo "🎉 ALL SYSTEMD UNIT VERIFICATION TESTS PASSED (100%)"
