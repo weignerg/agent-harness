@@ -837,5 +837,186 @@ class TestPerModelHardwareSizingIssue49(unittest.TestCase):
                 self.assertEqual(entry["mamba_cache_fallback_ladder"], [8, 5, 3])
 
 
+class TestQwen4HardwareSizingIssue91(unittest.TestCase):
+    """Test Issue #91 Qwen4-35B-A3B precision-aware VRAM/RAM sizing, WSL2 warnings, and flags."""
+
+    def test_qwen4_nvfp4_sizing_across_vram_ram_tiers(self):
+        from harness.hardware.probe import GPUInfo, classify_qwen4_sizing
+
+        # 1. 128 GB DGX Spark unified: pure GPU, 256k context, MTP enabled
+        spark_gpu = GPUInfo(index=0, name="NVIDIA DGX Spark", memory_total_mb=131072, compute_cap=12.0)
+        s_spark = classify_qwen4_sizing(effective_vram_gb=128.0, host_ram_gb=128.0, primary_gpu=spark_gpu)
+        self.assertTrue(s_spark["supported"])
+        self.assertFalse(s_spark["ple_offload_embedding"])
+        self.assertEqual(s_spark["offload"], "unified-memory")
+        self.assertEqual(s_spark["memory_fraction"], 0.92)
+        self.assertEqual(s_spark["max_context"], 262144)
+        self.assertTrue(s_spark["speculative_enabled"])
+
+        # 2. 96 GB RTX PRO 6000 Blackwell: pure GPU, no PLE offload, 256k context
+        s_96 = classify_qwen4_sizing(effective_vram_gb=96.0, host_ram_gb=128.0)
+        self.assertTrue(s_96["supported"])
+        self.assertFalse(s_96["ple_offload_embedding"])
+        self.assertEqual(s_96["max_context"], 262144)
+        self.assertFalse(s_96["disable_radix_cache"])
+        self.assertFalse(s_96["disable_prefill_cuda_graph"])
+        self.assertEqual(s_96["cuda_graph_max_bs_decode"], 8)
+        self.assertTrue(s_96["speculative_enabled"])
+
+        # 3. 64 GB VRAM: pure GPU, no PLE offload, 131k context
+        s_64 = classify_qwen4_sizing(effective_vram_gb=64.0, host_ram_gb=64.0)
+        self.assertTrue(s_64["supported"])
+        self.assertFalse(s_64["ple_offload_embedding"])
+        self.assertEqual(s_64["max_context"], 131072)
+
+        # 4. 48 GB VRAM + 64 GB RAM: PLE pinned offload, 131k context
+        s_48 = classify_qwen4_sizing(effective_vram_gb=48.0, host_ram_gb=64.0)
+        self.assertTrue(s_48["supported"])
+        self.assertTrue(s_48["ple_offload_embedding"])
+        self.assertEqual(s_48["ple_offload_backend"], "pinned")
+        self.assertEqual(s_48["max_context"], 131072)
+
+        # 5. 32 GB RTX 5090 + 64 GB RAM: exact verified cookbook recipe
+        s_32 = classify_qwen4_sizing(effective_vram_gb=32.0, host_ram_gb=64.0)
+        self.assertTrue(s_32["supported"])
+        self.assertTrue(s_32["ple_offload_embedding"])
+        self.assertEqual(s_32["ple_offload_backend"], "pinned")
+        self.assertEqual(s_32["memory_fraction"], 0.93)
+        self.assertEqual(s_32["max_total_tokens"], 16384)
+        self.assertTrue(s_32["disable_radix_cache"])
+        self.assertTrue(s_32["disable_prefill_cuda_graph"])
+        self.assertEqual(s_32["cuda_graph_max_bs_decode"], 4)
+        self.assertEqual(s_32["chunked_prefill_size"], 512)
+        self.assertTrue(s_32["speculative_enabled"])
+        self.assertEqual(s_32["model_path"], "RadixArk/Qwen4-35B-A3B-NVFP4")
+
+        # 6. 32 GB VRAM + 16 GB RAM: unsupported (insufficient host RAM for PLE offload)
+        s_32_low_ram = classify_qwen4_sizing(effective_vram_gb=32.0, host_ram_gb=16.0)
+        self.assertFalse(s_32_low_ram["supported"])
+        self.assertTrue(s_32_low_ram["unsupported_reason"])
+
+        # 7. 24 GB RTX 4090 and 16 GB RTX 4080: unsupported (<32 GB VRAM)
+        for low_vram in (24.0, 16.0):
+            s_low = classify_qwen4_sizing(effective_vram_gb=low_vram, host_ram_gb=64.0)
+            self.assertFalse(s_low["supported"])
+            self.assertIn("32", s_low["unsupported_reason"])
+
+    def test_qwen4_fp8_and_bf16_precision_tiers(self):
+        from harness.hardware.probe import classify_qwen4_sizing
+
+        # FP8 needs >=44 GB VRAM (32 GB unsupported, 96 GB supported)
+        fp8_32 = classify_qwen4_sizing(effective_vram_gb=32.0, host_ram_gb=128.0, precision="fp8")
+        self.assertFalse(fp8_32["supported"])
+        self.assertEqual(fp8_32["model_path"], "Qwen/Qwen4-35B-A3B-FP8")
+
+        fp8_96 = classify_qwen4_sizing(effective_vram_gb=96.0, host_ram_gb=128.0, precision="fp8")
+        self.assertTrue(fp8_96["supported"])
+        self.assertEqual(fp8_96["model_path"], "Qwen/Qwen4-35B-A3B-FP8")
+
+        # BF16 needs >=80 GB VRAM (64 GB unsupported, 96 GB supported)
+        bf16_64 = classify_qwen4_sizing(effective_vram_gb=64.0, host_ram_gb=128.0, precision="bf16")
+        self.assertFalse(bf16_64["supported"])
+        self.assertEqual(bf16_64["model_path"], "Qwen/Qwen4-35B-A3B")
+
+        bf16_96 = classify_qwen4_sizing(effective_vram_gb=96.0, host_ram_gb=128.0, precision="bf16")
+        self.assertTrue(bf16_96["supported"])
+        self.assertEqual(bf16_96["model_path"], "Qwen/Qwen4-35B-A3B")
+
+    def test_classify_model_sizing_does_not_clobber_qwen4_32gb_limits(self):
+        sizing = classify_model_sizing(effective_vram_gb=32.0, host_ram_gb=64.0)
+        q4 = sizing["qwen4-35b-a3b"]
+        self.assertTrue(q4["disable_prefill_cuda_graph"])
+        self.assertEqual(q4["cuda_graph_max_bs_decode"], 4)
+        self.assertTrue(q4["disable_radix_cache"])
+        self.assertEqual(q4["max_total_tokens"], 16384)
+        self.assertEqual(q4["memory_fraction"], 0.93)
+
+    def test_wsl2_pinned_ram_warning(self):
+        from harness.hardware.probe import classify_qwen4_sizing
+
+        s_wsl_warn = classify_qwen4_sizing(effective_vram_gb=32.0, host_ram_gb=40.0, wsl2=True)
+        self.assertTrue(s_wsl_warn["supported"])
+        self.assertTrue(any("WSL2" in w and "wslconfig" in w for w in s_wsl_warn["warnings"]))
+
+        s_wsl_ok = classify_qwen4_sizing(effective_vram_gb=32.0, host_ram_gb=64.0, wsl2=True)
+        self.assertEqual(s_wsl_ok["warnings"], [])
+
+    def test_normalize_model_key_qwen4_aliases(self):
+        from harness.hardware.probe import normalize_model_key
+
+        for alias in (
+            "qwen4",
+            "qwen4-35b",
+            "qwen4-35b-a3b",
+            "qwen4-nvfp4",
+            "qwen4-fp8",
+            "qwen4-bf16",
+            "local-sglang/qwen4-35b-a3b",
+            "RadixArk/Qwen4-35B-A3B-NVFP4",
+            "Qwen/Qwen4-35B-A3B-FP8",
+            "Qwen/Qwen4-35B-A3B",
+        ):
+            self.assertEqual(normalize_model_key(alias), "qwen4-35b-a3b", f"Failed alias: {alias}")
+
+    def test_qwen4_to_flags_and_gpu_probe_sh_env_kv_dtype(self):
+        import subprocess
+        from pathlib import Path
+
+        p = probe_hardware(override_gpu="rtx-5090", model="qwen4")
+        self.assertEqual(p.model, "qwen4-35b-a3b")
+        self.assertEqual(p.model_path, "RadixArk/Qwen4-35B-A3B-NVFP4")
+        self.assertEqual(p.service, "sglang-qwen4-35b-a3b.service")
+        self.assertEqual(p.kv_cache_dtype, "auto")
+        flags = p.to_flags()
+        self.assertIn("--trust-remote-code", flags)
+        self.assertIn("--tool-call-parser qwen4", flags)
+        self.assertIn("--reasoning-parser qwen4", flags)
+        self.assertIn("--mamba-ssm-dtype bfloat16", flags)
+        self.assertIn("--ple-offload-embedding", flags)
+        self.assertIn("--disable-radix-cache", flags)
+        self.assertIn("--max-total-tokens 16384", flags)
+        self.assertIn("--cuda-graph-backend-prefill disabled", flags)
+        self.assertIn("--cuda-graph-max-bs-decode 4", flags)
+        self.assertNotIn("--disable-cuda-graph", flags)
+        self.assertNotIn("--kv-cache-dtype", flags)
+        self.assertNotIn("--quantization", flags)
+        self.assertNotIn("--cpu-offload-gb", flags)
+
+        repo_root = Path(__file__).resolve().parent.parent
+        gpu_probe_sh = repo_root / "scripts" / "gpu_probe.sh"
+        proc_env = subprocess.run(
+            [str(gpu_probe_sh), "--override-gpu", "rtx-5090", "--model", "qwen4", "--format", "env"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("PROBED_KV_CACHE_DTYPE=auto", proc_env.stdout)
+        self.assertNotIn("PROBED_KV_CACHE_DTYPE=nvfp4", proc_env.stdout)
+        self.assertIn("PROBED_MODEL=qwen4-35b-a3b", proc_env.stdout)
+        self.assertIn("PROBED_PLE_OFFLOAD_EMBEDDING=true", proc_env.stdout)
+
+    def test_qwen4_bios_and_ecc_reservation_headroom(self):
+        from harness.hardware.probe import classify_qwen4_sizing
+
+        # Real 32 GB RAM hosts report ~31.2 GiB MemTotal due to BIOS/kernel reservations
+        s32 = classify_qwen4_sizing(effective_vram_gb=31.8, host_ram_gb=31.2, precision="nvfp4")
+        self.assertTrue(s32["supported"])
+        self.assertTrue(s32["ple_offload_embedding"])
+        self.assertEqual(s32["ple_offload_backend"], "pinned")
+
+        # Real 80 GB ECC H100/A100 GPUs report ~79.4 GiB usable VRAM
+        s80_fp8 = classify_qwen4_sizing(effective_vram_gb=79.4, host_ram_gb=64.0, precision="fp8")
+        self.assertTrue(s80_fp8["supported"])
+        self.assertFalse(s80_fp8["ple_offload_embedding"])
+
+        s80_bf16 = classify_qwen4_sizing(
+            effective_vram_gb=79.4, host_ram_gb=62.5, precision="bf16", target_context=32768
+        )
+        self.assertTrue(s80_bf16["supported"])
+        self.assertTrue(s80_bf16["ple_offload_embedding"])
+        self.assertEqual(s80_bf16["max_total_tokens"], 32768)
+
+
 if __name__ == "__main__":
     unittest.main()

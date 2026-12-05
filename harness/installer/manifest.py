@@ -21,6 +21,7 @@ SYSTEMD_UNITS: List[str] = [
     "sglang-ornith-1.5-35b.service",
     "sglang-qwen3.8-27b.service",
     "sglang-ornith-1.5-9b.service",
+    "sglang-qwen4-35b-a3b.service",
     "t3-serve.service",
 ]
 

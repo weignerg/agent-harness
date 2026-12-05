@@ -24,7 +24,7 @@ Rules:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 import json
 import math
 import os
@@ -75,6 +75,18 @@ class ProbedProfile:
     host_cpu_cores: int = 0
     detection_tier: str = "unknown"
     model_sizing: Optional[Dict[str, Dict[str, Any]]] = None
+    ple_offload_embedding: bool = False
+    ple_offload_backend: str = "pinned"
+    max_total_tokens: Optional[int] = None
+    max_running_requests: int = 1
+    chunked_prefill_size: int = 2048
+    disable_radix_cache: bool = False
+    disable_prefill_cuda_graph: bool = False
+    cuda_graph_max_bs_decode: int = 8
+    speculative_enabled: bool = False
+    supported: bool = True
+    unsupported_reason: str = ""
+    warnings: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         sizing = self.model_sizing or {}
@@ -97,11 +109,24 @@ class ProbedProfile:
             "host_ram_gb": round(self.host_ram_gb, 2),
             "host_cpu_cores": self.host_cpu_cores,
             "detection_tier": self.detection_tier,
+            "ple_offload_embedding": self.ple_offload_embedding,
+            "ple_offload_backend": self.ple_offload_backend,
+            "max_total_tokens": self.max_total_tokens,
+            "max_running_requests": self.max_running_requests,
+            "chunked_prefill_size": self.chunked_prefill_size,
+            "disable_radix_cache": self.disable_radix_cache,
+            "disable_prefill_cuda_graph": self.disable_prefill_cuda_graph,
+            "cuda_graph_max_bs_decode": self.cuda_graph_max_bs_decode,
+            "speculative_enabled": self.speculative_enabled,
+            "supported": self.supported,
+            "unsupported_reason": self.unsupported_reason,
+            "warnings": list(self.warnings),
             "model_sizing": sizing,
             "models": sizing,
         }
 
     def to_env(self) -> str:
+        safe_reason = self.unsupported_reason.replace('"', "'")
         lines = [
             f"PROBED_PROFILE={self.profile}",
             f"PROBED_MODEL={self.model}",
@@ -117,10 +142,57 @@ class ProbedProfile:
             f"PROBED_CUDA_VISIBLE_DEVICES={self.cuda_visible_devices}",
             f"PROBED_VRAM_GB={int(round(self.vram_gb))}",
             f'PROBED_GPU="{self.gpu}"',
+            f"PROBED_PLE_OFFLOAD_EMBEDDING={'true' if self.ple_offload_embedding else 'false'}",
+            f"PROBED_PLE_OFFLOAD_BACKEND={self.ple_offload_backend}",
+            f"PROBED_MAX_TOTAL_TOKENS={'' if self.max_total_tokens is None else self.max_total_tokens}",
+            f"PROBED_MAX_RUNNING_REQUESTS={self.max_running_requests}",
+            f"PROBED_CHUNKED_PREFILL_SIZE={self.chunked_prefill_size}",
+            f"PROBED_DISABLE_RADIX_CACHE={'true' if self.disable_radix_cache else 'false'}",
+            f"PROBED_SPECULATIVE_ENABLED={'true' if self.speculative_enabled else 'false'}",
+            f"PROBED_MODEL_SUPPORTED={'true' if self.supported else 'false'}",
+            f'PROBED_MODEL_UNSUPPORTED_REASON="{safe_reason}"',
         ]
         return "\n".join(lines)
 
     def to_flags(self) -> str:
+        if self.model == "qwen4-35b-a3b":
+            flags = [
+                f"--model-path {self.model_path}",
+                f"--served-model-name {self.model}",
+                "--trust-remote-code",
+                "--tool-call-parser qwen4",
+                "--reasoning-parser qwen4",
+                "--qsa-indexer-dtype fp8_e4m3",
+                "--linear-attn-prefill-backend flashinfer",
+                "--linear-attn-decode-backend flashinfer",
+                "--mamba-ssm-dtype bfloat16",
+                f"--mem-fraction-static {self.memory_fraction}",
+                f"--context-length {self.max_context}",
+            ]
+            if self.ple_offload_embedding:
+                flags.append("--ple-offload-embedding")
+                if self.ple_offload_backend and self.ple_offload_backend != "pinned":
+                    flags.append(f"--ple-offload-backend {self.ple_offload_backend}")
+            else:
+                flags.append("--no-ple-offload-embedding")
+            if self.disable_radix_cache:
+                flags.append("--disable-radix-cache")
+            if self.max_total_tokens is not None and self.max_total_tokens > 0:
+                flags.append(f"--max-total-tokens {self.max_total_tokens}")
+            if self.disable_prefill_cuda_graph:
+                flags.append("--cuda-graph-backend-prefill disabled")
+            flags.append(f"--cuda-graph-max-bs-decode {self.cuda_graph_max_bs_decode}")
+            if self.speculative_enabled:
+                flags.append(
+                    "--speculative-algorithm NEXTN --speculative-num-steps 3 "
+                    "--speculative-eagle-topk 1 --speculative-num-draft-tokens 4"
+                )
+            flags.append(f"--chunked-prefill-size {self.chunked_prefill_size}")
+            flags.append(f"--max-running-requests {self.max_running_requests}")
+            if self.tensor_parallel_size > 1:
+                flags.append(f"--tensor-parallel-size {self.tensor_parallel_size}")
+            return " ".join(flags)
+
         flags = [
             f"--model-path {self.model_path}",
             f"--served-model-name {self.model}",
@@ -554,12 +626,60 @@ def evaluate_multi_gpu(
         return tp_size, eff_vram_gb, cvd, False, primary
 
 
+def is_wsl2(procfs_root: str = "/proc") -> bool:
+    """Detect whether we are running inside WSL2 (overridable via HARNESS_SIMULATE_WSL2)."""
+    sim = os.environ.get("HARNESS_SIMULATE_WSL2", "").strip().lower()
+    if sim in ("1", "true", "yes"):
+        return True
+    if sim in ("0", "false", "no"):
+        return False
+    version_path = os.path.join(procfs_root, "version")
+    if os.path.isfile(version_path):
+        try:
+            with open(version_path, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read().lower()
+                if "microsoft" in content or "wsl" in content:
+                    return True
+        except Exception:
+            pass
+    return False
+
+
+def parse_qwen4_precision(model_name: Optional[str]) -> str:
+    """Resolve Qwen4 precision tier ('nvfp4' | 'fp8' | 'bf16') from selector or HF repo ID."""
+    if not model_name:
+        return "nvfp4"
+    m = model_name.strip().lower()
+    if m in ("qwen4-fp8", "qwen4-35b-a3b-fp8", "qwen/qwen4-35b-a3b-fp8") or m.endswith("-fp8"):
+        return "fp8"
+    if m in ("qwen4-bf16", "qwen4-35b-a3b-bf16", "qwen/qwen4-35b-a3b") or m.endswith("-bf16"):
+        return "bf16"
+    return "nvfp4"
+
+
+def resolve_qwen4_model_path(precision: str = "nvfp4") -> str:
+    """Map Qwen4 precision tier to verified HuggingFace checkpoint ID."""
+    p = (precision or "nvfp4").strip().lower()
+    if p == "fp8":
+        return "Qwen/Qwen4-35B-A3B-FP8"
+    if p == "bf16":
+        return "Qwen/Qwen4-35B-A3B"
+    return "RadixArk/Qwen4-35B-A3B-NVFP4"
+
+
 def normalize_model_key(model_name: Optional[str]) -> Optional[str]:
     if not model_name:
         return None
     m = model_name.strip().lower()
     if "/" in m:
         m = m.split("/", 1)[1]
+    if m in (
+        "qwen4", "qwen4-35b", "qwen4-35b-a3b",
+        "qwen4-nvfp4", "qwen4-35b-a3b-nvfp4",
+        "qwen4-fp8", "qwen4-35b-a3b-fp8",
+        "qwen4-bf16", "qwen4-35b-a3b-bf16",
+    ):
+        return "qwen4-35b-a3b"
     if m in ("ornith-1.5-35b", "ornith-35b", "35b"):
         return "ornith-1.5-35b"
     if m in ("qwen3.8-27b", "qwen3.8", "qwen-3.8-nvfp4", "27b-nvfp4", "qwen-3.8-q6", "27b-q6", "27b"):
@@ -567,7 +687,7 @@ def normalize_model_key(model_name: Optional[str]) -> Optional[str]:
     if m in ("ornith-1.5-9b", "ornith-9b", "9b"):
         return "ornith-1.5-9b"
     raise ValueError(
-        f"Unknown --model value: {model_name} (valid: ornith-1.5-35b, qwen3.8-27b, ornith-1.5-9b)"
+        f"Unknown --model value: {model_name} (valid: ornith-1.5-35b, qwen3.8-27b, ornith-1.5-9b, qwen4-35b-a3b)"
     )
 
 
@@ -669,7 +789,7 @@ def compute_model_runtime_limits(
 ) -> Dict[str, Any]:
     """
     Computes default CUDA graph and Mamba SSM cache policy for hybrid Mamba/GDN
-    models (Ornith-1.5-9B, Ornith-1.5-35B, Qwen3.8-27B).
+    models (Ornith-1.5-9B, Ornith-1.5-35B, Qwen3.8-27B, Qwen4-35B-A3B).
 
     All hardware tiers start with SGLang's full-performance defaults (prefill
     CUDA graphs enabled and auto Mamba cache sizing) and rely on the live
@@ -686,17 +806,345 @@ def compute_model_runtime_limits(
     }
 
 
+def classify_qwen4_sizing(
+    effective_vram_gb: float,
+    host_ram_gb: float = 0.0,
+    target_context: Optional[int] = None,
+    primary_gpu: Optional[GPUInfo] = None,
+    precision: str = "nvfp4",
+    wsl2: bool = False,
+) -> Dict[str, Any]:
+    """
+    Precision- and PLE-aware sizing for Qwen4-35B-A3B (NVFP4 default, FP8, BF16).
+
+    Branches strictly on measured effective_vram_gb (not GPU name strings alone)
+    so 48 GB PRO 6000 Ada and 96 GB PRO 6000 Blackwell get distinct PLE policies.
+    """
+    vram = effective_vram_gb
+    gpu_name = (primary_gpu.name if primary_gpu else "NVIDIA GPU").lower()
+    is_spark_gpu = "spark" in gpu_name
+    prec = (precision or "nvfp4").strip().lower()
+    model_path = resolve_qwen4_model_path(prec)
+    warnings: List[str] = []
+
+    def _unsupported(reason: str, mem_frac: float = 0.90) -> Dict[str, Any]:
+        return {
+            "model": "qwen4-35b-a3b",
+            "model_path": model_path,
+            "service": "sglang-qwen4-35b-a3b.service",
+            "precision": prec,
+            "max_context": 0,
+            "max_total_tokens": 0,
+            "memory_fraction": mem_frac,
+            "cpu_offload": False,
+            "cpu_offload_gb": 0,
+            "recommended_cpu_offload_gb": 0,
+            "ple_offload_embedding": True,
+            "ple_offload_backend": "pinned",
+            "max_running_requests": 1,
+            "chunked_prefill_size": 512,
+            "disable_radix_cache": True,
+            "disable_prefill_cuda_graph": True,
+            "cuda_graph_max_bs_decode": 4,
+            "speculative_enabled": False,
+            "offload": "unsupported",
+            "supported": False,
+            "unsupported_reason": reason,
+            "warnings": [reason],
+        }
+
+    if prec == "fp8":
+        if vram >= 78.0 or is_spark_gpu:
+            ctx = min(target_context, 1048576) if target_context else 131072
+            entry = {
+                "model": "qwen4-35b-a3b",
+                "model_path": model_path,
+                "service": "sglang-qwen4-35b-a3b.service",
+                "precision": prec,
+                "max_context": ctx,
+                "max_total_tokens": None,
+                "memory_fraction": 0.92 if is_spark_gpu else 0.90,
+                "cpu_offload": False,
+                "cpu_offload_gb": 0,
+                "recommended_cpu_offload_gb": 0,
+                "ple_offload_embedding": False,
+                "ple_offload_backend": "pinned",
+                "max_running_requests": 4,
+                "chunked_prefill_size": 4096 if (vram >= 94.0 or is_spark_gpu) else 2048,
+                "disable_radix_cache": False,
+                "disable_prefill_cuda_graph": False,
+                "cuda_graph_max_bs_decode": 8,
+                "speculative_enabled": True,
+                "offload": "unified-memory" if is_spark_gpu else "pure-gpu",
+                "supported": True,
+                "unsupported_reason": "",
+                "warnings": warnings,
+            }
+        elif vram >= 44.0:
+            if host_ram_gb >= 30.0:
+                default_ctx = 131072 if vram >= 60.0 else 65536
+                ctx = min(target_context, 1048576) if target_context else default_ctx
+                max_toks = None if vram >= 60.0 else (min(target_context, 65536) if target_context else 65536)
+                entry = {
+                    "model": "qwen4-35b-a3b",
+                    "model_path": model_path,
+                    "service": "sglang-qwen4-35b-a3b.service",
+                    "precision": prec,
+                    "max_context": ctx,
+                    "max_total_tokens": max_toks,
+                    "memory_fraction": 0.90,
+                    "cpu_offload": False,
+                    "cpu_offload_gb": 0,
+                    "recommended_cpu_offload_gb": 0,
+                    "ple_offload_embedding": True,
+                    "ple_offload_backend": "pinned",
+                    "max_running_requests": 4,
+                    "chunked_prefill_size": 2048,
+                    "disable_radix_cache": False,
+                    "disable_prefill_cuda_graph": False,
+                    "cuda_graph_max_bs_decode": 8,
+                    "speculative_enabled": True,
+                    "offload": "ple-offload",
+                    "supported": True,
+                    "unsupported_reason": "",
+                    "warnings": warnings,
+                }
+            else:
+                return _unsupported(
+                    f"Qwen4-35B-A3B FP8 with PLE offload on {vram:.1f} GB VRAM requires >=32 GB host RAM "
+                    f"(~25 GiB pinned RAM for PLE table); detected {host_ram_gb:.1f} GB host RAM.",
+                    mem_frac=0.90,
+                )
+        else:
+            return _unsupported(
+                f"Qwen4-35B-A3B FP8 (~56 GiB weights; ~37 GiB even with PLE offloaded) exceeds 32 GB VRAM "
+                f"and requires >=44 GB VRAM; detected {vram:.1f} GB VRAM. Use qwen4-nvfp4 "
+                f"(RadixArk/Qwen4-35B-A3B-NVFP4) on 32 GB GPUs.",
+                mem_frac=0.93 if vram >= 30.0 else (0.90 if vram >= 20.0 else 0.88),
+            )
+
+    elif prec == "bf16":
+        if vram >= 120.0 or is_spark_gpu:
+            ctx = min(target_context, 1048576) if target_context else 131072
+            entry = {
+                "model": "qwen4-35b-a3b",
+                "model_path": model_path,
+                "service": "sglang-qwen4-35b-a3b.service",
+                "precision": prec,
+                "max_context": ctx,
+                "max_total_tokens": None,
+                "memory_fraction": 0.92 if is_spark_gpu else 0.90,
+                "cpu_offload": False,
+                "cpu_offload_gb": 0,
+                "recommended_cpu_offload_gb": 0,
+                "ple_offload_embedding": False,
+                "ple_offload_backend": "pinned",
+                "max_running_requests": 4,
+                "chunked_prefill_size": 2048,
+                "disable_radix_cache": False,
+                "disable_prefill_cuda_graph": False,
+                "cuda_graph_max_bs_decode": 8,
+                "speculative_enabled": True,
+                "offload": "unified-memory" if is_spark_gpu else "pure-gpu",
+                "supported": True,
+                "unsupported_reason": "",
+                "warnings": warnings,
+            }
+        elif vram >= 78.0:
+            if host_ram_gb >= 60.0:
+                ctx = min(target_context, 1048576) if target_context else 131072
+                max_toks = min(target_context, 65536) if target_context else 65536
+                entry = {
+                    "model": "qwen4-35b-a3b",
+                    "model_path": model_path,
+                    "service": "sglang-qwen4-35b-a3b.service",
+                    "precision": prec,
+                    "max_context": ctx,
+                    "max_total_tokens": max_toks,
+                    "memory_fraction": 0.90,
+                    "cpu_offload": False,
+                    "cpu_offload_gb": 0,
+                    "recommended_cpu_offload_gb": 0,
+                    "ple_offload_embedding": True,
+                    "ple_offload_backend": "pinned",
+                    "max_running_requests": 4,
+                    "chunked_prefill_size": 2048,
+                    "disable_radix_cache": False,
+                    "disable_prefill_cuda_graph": False,
+                    "cuda_graph_max_bs_decode": 8,
+                    "speculative_enabled": True,
+                    "offload": "ple-offload",
+                    "supported": True,
+                    "unsupported_reason": "",
+                    "warnings": warnings,
+                }
+            else:
+                return _unsupported(
+                    f"Qwen4-35B-A3B BF16 with PLE offload on {vram:.1f} GB VRAM requires >=64 GB host RAM "
+                    f"(~45 GiB pinned RAM); detected {host_ram_gb:.1f} GB host RAM.",
+                    mem_frac=0.90,
+                )
+        else:
+            return _unsupported(
+                f"Qwen4-35B-A3B BF16 (~105.9 GiB weights; ~66 GiB with PLE offloaded) requires >=80 GB VRAM; "
+                f"detected {vram:.1f} GB VRAM. Use qwen4-fp8 or qwen4-nvfp4.",
+                mem_frac=0.90 if vram >= 20.0 else 0.88,
+            )
+
+    else:
+        # NVFP4 default (RadixArk/Qwen4-35B-A3B-NVFP4, ~43.7 GiB total, ~27.9-29.6 GiB w/ PLE offload)
+        if vram >= 78.0 or is_spark_gpu:
+            ctx = min(target_context, 1048576) if target_context else 262144
+            entry = {
+                "model": "qwen4-35b-a3b",
+                "model_path": model_path,
+                "service": "sglang-qwen4-35b-a3b.service",
+                "precision": prec,
+                "max_context": ctx,
+                "max_total_tokens": None,
+                "memory_fraction": 0.92 if is_spark_gpu else 0.90,
+                "cpu_offload": False,
+                "cpu_offload_gb": 0,
+                "recommended_cpu_offload_gb": 0,
+                "ple_offload_embedding": False,
+                "ple_offload_backend": "pinned",
+                "max_running_requests": 4,
+                "chunked_prefill_size": 4096,
+                "disable_radix_cache": False,
+                "disable_prefill_cuda_graph": False,
+                "cuda_graph_max_bs_decode": 8,
+                "speculative_enabled": True,
+                "offload": "unified-memory" if is_spark_gpu else "pure-gpu",
+                "supported": True,
+                "unsupported_reason": "",
+                "warnings": warnings,
+            }
+        elif vram >= 60.0:
+            ctx = min(target_context, 1048576) if target_context else 131072
+            entry = {
+                "model": "qwen4-35b-a3b",
+                "model_path": model_path,
+                "service": "sglang-qwen4-35b-a3b.service",
+                "precision": prec,
+                "max_context": ctx,
+                "max_total_tokens": None,
+                "memory_fraction": 0.90,
+                "cpu_offload": False,
+                "cpu_offload_gb": 0,
+                "recommended_cpu_offload_gb": 0,
+                "ple_offload_embedding": False,
+                "ple_offload_backend": "pinned",
+                "max_running_requests": 4,
+                "chunked_prefill_size": 2048,
+                "disable_radix_cache": False,
+                "disable_prefill_cuda_graph": False,
+                "cuda_graph_max_bs_decode": 8,
+                "speculative_enabled": True,
+                "offload": "pure-gpu",
+                "supported": True,
+                "unsupported_reason": "",
+                "warnings": warnings,
+            }
+        elif vram >= 44.0:
+            if host_ram_gb >= 30.0:
+                ctx = min(target_context, 1048576) if target_context else 131072
+                max_toks = min(target_context, 65536) if target_context else 65536
+                entry = {
+                    "model": "qwen4-35b-a3b",
+                    "model_path": model_path,
+                    "service": "sglang-qwen4-35b-a3b.service",
+                    "precision": prec,
+                    "max_context": ctx,
+                    "max_total_tokens": max_toks,
+                    "memory_fraction": 0.90,
+                    "cpu_offload": False,
+                    "cpu_offload_gb": 0,
+                    "recommended_cpu_offload_gb": 0,
+                    "ple_offload_embedding": True,
+                    "ple_offload_backend": "pinned",
+                    "max_running_requests": 4,
+                    "chunked_prefill_size": 2048,
+                    "disable_radix_cache": False,
+                    "disable_prefill_cuda_graph": False,
+                    "cuda_graph_max_bs_decode": 8,
+                    "speculative_enabled": True,
+                    "offload": "ple-offload",
+                    "supported": True,
+                    "unsupported_reason": "",
+                    "warnings": warnings,
+                }
+            else:
+                return _unsupported(
+                    f"Qwen4-35B-A3B NVFP4 with PLE offload on {vram:.1f} GB VRAM requires >=32 GB host RAM "
+                    f"(~25 GiB pinned RAM for PLE table); detected {host_ram_gb:.1f} GB host RAM.",
+                    mem_frac=0.90,
+                )
+        elif vram >= 30.0:
+            if host_ram_gb >= 30.0:
+                ctx = min(target_context, 16384) if target_context else 16384
+                max_toks = min(target_context, 16384) if target_context else 16384
+                entry = {
+                    "model": "qwen4-35b-a3b",
+                    "model_path": model_path,
+                    "service": "sglang-qwen4-35b-a3b.service",
+                    "precision": prec,
+                    "max_context": ctx,
+                    "max_total_tokens": max_toks,
+                    "memory_fraction": 0.93,
+                    "cpu_offload": False,
+                    "cpu_offload_gb": 0,
+                    "recommended_cpu_offload_gb": 0,
+                    "ple_offload_embedding": True,
+                    "ple_offload_backend": "pinned",
+                    "max_running_requests": 4,
+                    "chunked_prefill_size": 512,
+                    "disable_radix_cache": True,
+                    "disable_prefill_cuda_graph": True,
+                    "cuda_graph_max_bs_decode": 4,
+                    "speculative_enabled": True,
+                    "offload": "ple-offload",
+                    "supported": True,
+                    "unsupported_reason": "",
+                    "warnings": warnings,
+                }
+            else:
+                return _unsupported(
+                    f"Qwen4-35B-A3B NVFP4 on {vram:.1f} GB VRAM requires >=32 GB host RAM for PLE embedding "
+                    f"offload (~25 GiB pinned RAM); detected {host_ram_gb:.1f} GB host RAM. "
+                    f"Use ornith-1.5-35b or qwen3.8-27b.",
+                    mem_frac=0.93,
+                )
+        else:
+            rec = "ornith-1.5-35b or qwen3.8-27b on 24 GB GPUs" if vram >= 20.0 else "ornith-1.5-9b on <20 GB GPUs"
+            return _unsupported(
+                f"Qwen4-35B-A3B requires >=32 GB VRAM (NVFP4 + PLE offload uses ~27.9-29.6 GiB VRAM + ~25 GiB host RAM); "
+                f"detected {vram:.1f} GB VRAM. Use {rec}.",
+                mem_frac=0.90 if vram >= 20.0 else 0.88,
+            )
+
+    if entry["supported"] and entry["ple_offload_embedding"] and wsl2 and 30.0 <= host_ram_gb < 50.0:
+        entry["warnings"].append(
+            f"WSL2 caps pinned host memory at ~50% of allocated RAM; detected {host_ram_gb:.1f} GB RAM (<50 GB). "
+            "Recommend increasing .wslconfig memory=56GB+ or switching PLE offload backend to file "
+            "(SGLANG_QWEN4_PLE_ARGS='--ple-offload-embedding --ple-offload-backend file')."
+        )
+
+    return entry
+
+
 def classify_model_sizing(
     effective_vram_gb: float,
     host_ram_gb: float = 0.0,
     target_context: Optional[int] = None,
     primary_gpu: Optional[GPUInfo] = None,
+    qwen4_precision: str = "nvfp4",
+    wsl2: Optional[bool] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """
     Computes tailored settings (max_context, memory_fraction, cpu_offload, cpu_offload_gb,
     offload, max_mamba_cache_size, cuda_graph_max_bs_decode, disable_prefill_cuda_graph)
-    for each local model family (ornith-1.5-35b, qwen3.8-27b, ornith-1.5-9b) using continuous
-    100% GPU first sizing with dynamic CPU RAM spillover only when VRAM is exceeded.
+    for each local model family (ornith-1.5-35b, qwen3.8-27b, ornith-1.5-9b, qwen4-35b-a3b)
+    using continuous 100% GPU first sizing with dynamic CPU RAM spillover only when VRAM is exceeded.
     """
     sizing = _classify_model_sizing_raw(
         effective_vram_gb=effective_vram_gb,
@@ -704,13 +1152,22 @@ def classify_model_sizing(
         target_context=target_context,
         primary_gpu=primary_gpu,
     )
+    is_wsl2_env = is_wsl2() if wsl2 is None else wsl2
+    sizing["qwen4-35b-a3b"] = classify_qwen4_sizing(
+        effective_vram_gb=effective_vram_gb,
+        host_ram_gb=host_ram_gb,
+        target_context=target_context,
+        primary_gpu=primary_gpu,
+        precision=qwen4_precision,
+        wsl2=is_wsl2_env,
+    )
     for entry in sizing.values():
-        entry.update(
-            compute_model_runtime_limits(
-                effective_vram_gb=effective_vram_gb,
-                cpu_offload=bool(entry.get("cpu_offload", False)),
-            )
+        limits = compute_model_runtime_limits(
+            effective_vram_gb=effective_vram_gb,
+            cpu_offload=bool(entry.get("cpu_offload", False)),
         )
+        for k, v in limits.items():
+            entry.setdefault(k, v)
     return sizing
 
 
@@ -983,6 +1440,7 @@ def classify_profile(
     cuda_visible_devices: str = "0",
     tier: str = "unknown",
     selected_model: Optional[str] = None,
+    wsl2: Optional[bool] = None,
 ) -> ProbedProfile:
     """
     Sizing & Model Selection Matrix:
@@ -1003,13 +1461,6 @@ def classify_profile(
     vram = effective_vram_gb
     gpu_name = primary_gpu.name if primary_gpu else "NVIDIA GPU"
     total_vram_mb = int(round(vram * 1024))
-
-    model_sizing = classify_model_sizing(
-        effective_vram_gb=vram,
-        host_ram_gb=host_ram_gb,
-        target_context=target_context,
-        primary_gpu=primary_gpu,
-    )
 
     if vram >= 100.0 or "spark" in gpu_name.lower():
         profile = "rtx-spark"
@@ -1034,6 +1485,17 @@ def classify_profile(
         default_model = "ornith-1.5-9b"
 
     norm_model = normalize_model_key(selected_model) if selected_model else default_model
+    qwen4_prec = parse_qwen4_precision(selected_model) if norm_model == "qwen4-35b-a3b" else "nvfp4"
+
+    model_sizing = classify_model_sizing(
+        effective_vram_gb=vram,
+        host_ram_gb=host_ram_gb,
+        target_context=target_context,
+        primary_gpu=primary_gpu,
+        qwen4_precision=qwen4_prec,
+        wsl2=wsl2,
+    )
+
     chosen = model_sizing[norm_model or default_model]
 
     model = chosen["model"]
@@ -1044,7 +1506,18 @@ def classify_profile(
     offload = chosen["offload"]
     cpu_offload = chosen["cpu_offload"]
     cpu_offload_gb = chosen["cpu_offload_gb"]
-    kv_cache_dtype = "fp8_e4m3" if model == "qwen3.8-27b" else "nvfp4"
+    if model == "qwen4-35b-a3b":
+        kv_cache_dtype = "auto"
+    elif model == "qwen3.8-27b":
+        kv_cache_dtype = "fp8_e4m3"
+    else:
+        kv_cache_dtype = "nvfp4"
+
+    chosen_warnings = list(chosen.get("warnings", []))
+    supported = bool(chosen.get("supported", True))
+    unsupported_reason = str(chosen.get("unsupported_reason", ""))
+    if not supported and unsupported_reason and unsupported_reason not in chosen_warnings:
+        chosen_warnings.append(unsupported_reason)
 
     # Ensure display name has VRAM if not already
     display_gpu = gpu_name
@@ -1071,6 +1544,18 @@ def classify_profile(
         host_cpu_cores=host_cpu_cores,
         detection_tier=tier,
         model_sizing=model_sizing,
+        ple_offload_embedding=bool(chosen.get("ple_offload_embedding", False)),
+        ple_offload_backend=str(chosen.get("ple_offload_backend", "pinned")),
+        max_total_tokens=chosen.get("max_total_tokens", None),
+        max_running_requests=int(chosen.get("max_running_requests", 1)),
+        chunked_prefill_size=int(chosen.get("chunked_prefill_size", 2048)),
+        disable_radix_cache=bool(chosen.get("disable_radix_cache", False)),
+        disable_prefill_cuda_graph=bool(chosen.get("disable_prefill_cuda_graph", False)),
+        cuda_graph_max_bs_decode=int(chosen.get("cuda_graph_max_bs_decode", 8)),
+        speculative_enabled=bool(chosen.get("speculative_enabled", False)),
+        supported=supported,
+        unsupported_reason=unsupported_reason,
+        warnings=chosen_warnings,
     )
 
 
@@ -1096,10 +1581,16 @@ class HardwareProbe:
         resources = probe_system_resources(self.procfs_root)
         host_ram_gb = resources.ram_total_mb / 1024.0
         host_cpu_cores = resources.cpu_cores
+        wsl2 = is_wsl2(self.procfs_root)
 
         if override_gpu:
             return self._handle_override(
-                override_gpu, target_context, host_ram_gb, host_cpu_cores, model=model
+                override_gpu,
+                target_context,
+                host_ram_gb,
+                host_cpu_cores,
+                model=model,
+                wsl2=wsl2,
             )
 
         # Tier 1: PyTorch / CUDA
@@ -1126,6 +1617,7 @@ class HardwareProbe:
                 target_context=target_context,
                 tier="fallback",
                 selected_model=model,
+                wsl2=wsl2,
             )
 
         # Device Filtering
@@ -1141,6 +1633,7 @@ class HardwareProbe:
                 target_context=target_context,
                 tier=f"{tier}-filtered",
                 selected_model=model,
+                wsl2=wsl2,
             )
 
         # Multi-GPU evaluation
@@ -1156,6 +1649,7 @@ class HardwareProbe:
             cuda_visible_devices=cvd,
             tier=tier,
             selected_model=model,
+            wsl2=wsl2,
         )
 
     def _handle_override(
@@ -1165,6 +1659,7 @@ class HardwareProbe:
         host_ram_gb: float,
         host_cpu_cores: int,
         model: Optional[str] = None,
+        wsl2: Optional[bool] = None,
     ) -> ProbedProfile:
         norm = override_gpu.lower()
         if norm in ("rtx-5090", "5090"):
@@ -1245,6 +1740,7 @@ class HardwareProbe:
                     cuda_visible_devices="0",
                     tier="override-filtered",
                     selected_model=model,
+                    wsl2=wsl2,
                 )
             primary = GPUInfo(
                 index=0,
@@ -1268,6 +1764,7 @@ class HardwareProbe:
             cuda_visible_devices="0",
             tier="override",
             selected_model=model,
+            wsl2=wsl2,
         )
 
 
@@ -1313,7 +1810,7 @@ def main() -> None:
         "--model",
         type=str,
         default=None,
-        help="Query sizing for a specific model family: ornith-1.5-35b, qwen3.8-27b, ornith-1.5-9b.",
+        help="Query sizing for a specific model family: ornith-1.5-35b, qwen3.8-27b, ornith-1.5-9b, qwen4-35b-a3b.",
     )
 
     args = parser.parse_args()
