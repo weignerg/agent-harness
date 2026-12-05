@@ -4,10 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-This changelog covers releases **v0.4.0 through v0.7.9**. For the full history of earlier
+This changelog covers releases **v0.4.0 through v0.8.0**. For the full history of earlier
 versions, see [Earlier releases (v0.1.0–v0.3.0)](#earlier-releases-v010v030) below.
 
-## [Unreleased]
+## [v0.8.0] - 2026-12-04
 
 ### Added
 - **Optional Qwen4-35B-A3B local SGLang backend integration (#91)** (`config/models/models_catalog.json`, `core/manifest.json`, `config/opencode/opencode.json`, `config/systemd/sglang-qwen4-35b-a3b.service`, `harness/hardware/probe.py`, `scripts/gpu_probe.sh`, `harness/installer/config_sync.py`, `harness/installer/compiler.py`, `harness/installer/manifest.py`, `harness/orchestrator/model_proxy.py`, `scripts/sglang_oom_handler.sh`, `install.sh`, `uninstall.sh`, `scripts/harness_diagnostics.sh`):
@@ -17,6 +17,7 @@ versions, see [Earlier releases (v0.1.0–v0.3.0)](#earlier-releases-v010v030) b
   - Added Qwen4 OpenCode model configuration with multimodal text+image input and native `xhigh`/`high`/`low`/`off` reasoning effort variants (no `thinkingBudget`).
   - Upgraded `scripts/sglang_oom_handler.sh` with a 4-stage Qwen4 OOM fallback ladder (disable MTP -> disable prefill CUDA graphs -> step Mamba cache `8->5->3` in `bfloat16` -> step context & `--max-total-tokens` down to `8192`) and `*qwen4*` precedence before `*qwen*`.
   - Fixed `scripts/gpu_probe.sh --format env` hardcoded `PROBED_KV_CACHE_DTYPE=nvfp4` bug to emit the probed `KV_DTYPE` (`auto` for Qwen4).
+- Version bump `0.7.9` → `0.8.0`.
 
 ## [v0.7.9] - 2026-11-30
 
