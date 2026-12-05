@@ -258,6 +258,12 @@ def sync_opencode_json(
         "medium": {"reasoningEffort": "medium", "thinkingBudget": 8192},
         "low": {"reasoningEffort": "low", "thinkingBudget": 4096},
     }
+    qwen4_default_variants = {
+        "xhigh": {"reasoningEffort": "xhigh"},
+        "high": {"reasoningEffort": "high"},
+        "low": {"reasoningEffort": "low"},
+        "off": {"reasoningEffort": "off"},
+    }
 
     synced_models: Dict[str, Any] = {}
     catalog_file = repo_p / "config" / "models" / "models_catalog.json"
@@ -280,7 +286,10 @@ def sync_opencode_json(
                     entry["context"] = cat_entry.get("context", tpl_meta.get("context", 262144))
                     entry["output"] = cat_entry.get("output", tpl_meta.get("output", 32768))
                     entry.setdefault("modalities", copy.deepcopy(default_modalities))
-                    entry.setdefault("variants", copy.deepcopy(default_variants))
+                    if served == "qwen4-35b-a3b":
+                        entry.setdefault("variants", copy.deepcopy(qwen4_default_variants))
+                    else:
+                        entry.setdefault("variants", copy.deepcopy(default_variants))
                     synced_models[served] = entry
         except Exception:
             synced_models = {}
@@ -340,7 +349,17 @@ def sync_opencode_json(
     primary_model: Optional[str] = None
     if sglang_model and sglang_model.strip():
         sm = sglang_model.lower().strip()
-        if sm in ("qwen-3.8-nvfp4", "qwen3.8", "27b-nvfp4", "qwen3.8-27b", "qwen27b", "qwen-3.8-q6", "27b-q6"):
+        if sm in (
+            "qwen4", "qwen4-35b", "qwen4-35b-a3b",
+            "qwen4-nvfp4", "qwen4-35b-a3b-nvfp4",
+            "qwen4-fp8", "qwen4-35b-a3b-fp8",
+            "qwen4-bf16", "qwen4-35b-a3b-bf16",
+            "radixark/qwen4-35b-a3b-nvfp4",
+            "qwen/qwen4-35b-a3b-fp8",
+            "qwen/qwen4-35b-a3b",
+        ):
+            primary_model = "local-sglang/qwen4-35b-a3b"
+        elif sm in ("qwen-3.8-nvfp4", "qwen3.8", "27b-nvfp4", "qwen3.8-27b", "qwen27b", "qwen-3.8-q6", "27b-q6"):
             primary_model = "local-sglang/qwen3.8-27b"
         elif sm in ("ornith-1.5-9b", "ornith-9b"):
             primary_model = "local-sglang/ornith-1.5-9b"

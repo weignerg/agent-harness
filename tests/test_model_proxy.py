@@ -151,7 +151,7 @@ class TestModelProxyServer(unittest.TestCase):
             data = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(data["object"], "list")
             model_ids = {m["id"] for m in data["data"]}
-            self.assertEqual(model_ids, {"qwen3.8-27b", "ornith-1.5-35b", "ornith-1.5-9b"})
+            self.assertEqual(model_ids, {"qwen3.8-27b", "ornith-1.5-35b", "ornith-1.5-9b", "qwen4-35b-a3b"})
             self.assertNotIn("qwen-3.8-nvfp4", model_ids)
             self.assertNotIn("qwen3.8", model_ids)
 
@@ -294,6 +294,48 @@ class TestModelProxyServer(unittest.TestCase):
                 mock_sub.assert_not_called()
             finally:
                 self.router.release_request()
+
+    def test_qwen4_aliases_and_mutual_exclusivity(self):
+        for alias in (
+            "qwen4",
+            "qwen4-35b",
+            "qwen4-35b-a3b",
+            "local-sglang/qwen4-35b-a3b",
+            "RadixArk/Qwen4-35B-A3B-NVFP4",
+            "Qwen/Qwen4-35B-A3B-FP8",
+            "Qwen/Qwen4-35B-A3B",
+        ):
+            resolved = self.router.resolve_model_service(alias)
+            self.assertIsNotNone(resolved, f"Failed alias: {alias}")
+            model_key, svc = resolved
+            self.assertEqual(model_key, "sglang-qwen4-35b-a3b", f"Failed alias: {alias}")
+            self.assertEqual(svc, "sglang-qwen4-35b-a3b.service", f"Failed alias: {alias}")
+        self.assertEqual(
+            self.router.resolve_served_model_name("qwen4", service_name="sglang-qwen4-35b-a3b.service"),
+            "qwen4-35b-a3b",
+        )
+
+        # Verify switching to sglang-qwen4-35b-a3b.service stops the 3 mutually exclusive services
+        stop_calls = []
+
+        def fake_run(cmd, **kwargs):
+            stop_calls.append(cmd)
+            res = type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            return res
+
+        with patch("harness.orchestrator.model_proxy.subprocess.run", side_effect=fake_run), \
+             patch.object(self.router, "get_currently_running_service", return_value="sglang-ornith-1.5-35b.service"), \
+             patch.object(self.router, "wait_for_backend_ready", return_value=True):
+            ok = self.router.ensure_service_running("sglang-qwen4-35b-a3b.service", timeout=1.0)
+            self.assertTrue(ok)
+
+        stopped_units = {
+            cmd[-1] for cmd in stop_calls if len(cmd) >= 4 and cmd[2] == "stop"
+        }
+        self.assertIn("sglang-ornith-1.5-35b.service", stopped_units)
+        self.assertIn("sglang-qwen3.8-27b.service", stopped_units)
+        self.assertIn("sglang-ornith-1.5-9b.service", stopped_units)
+        self.assertNotIn("sglang-qwen4-35b-a3b.service", stopped_units)
 
 
 if __name__ == "__main__":

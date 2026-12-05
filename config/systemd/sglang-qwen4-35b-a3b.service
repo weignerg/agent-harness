@@ -1,0 +1,58 @@
+[Unit]
+Description=SGLang Qwen4-35B-A3B Stack (Hybrid GDN/QSA + PLE)
+After=network.target
+
+[Service]
+Type=exec
+Environment="SGLANG_BACKEND_PORT=30001"
+EnvironmentFile=-%h/.config/opencode-backends/env
+Environment="SGLANG_UNIT=%n"
+Environment="SGLANG_SERVICE=sglang-qwen4-35b-a3b.service"
+Environment="SGLANG_QWEN4_MODEL_PATH=RadixArk/Qwen4-35B-A3B-NVFP4"
+Environment="SGLANG_QWEN4_CONTEXT_LENGTH=262144"
+Environment="SGLANG_QWEN4_MEM_FRACTION=0.90"
+Environment="SGLANG_QWEN4_CHUNKED_PREFILL_SIZE=2048"
+Environment="SGLANG_QWEN4_MAX_RUNNING_REQUESTS=4"
+Environment="SGLANG_QWEN4_CUDA_GRAPH_MAX_BS=8"
+Environment="SGLANG_QWEN4_PLE_ARGS=--no-ple-offload-embedding"
+Environment="SGLANG_QWEN4_RADIX_ARGS="
+Environment="SGLANG_QWEN4_MAX_TOKENS_ARGS="
+Environment="SGLANG_QWEN4_PREFILL_GRAPH_ARGS="
+Environment="SGLANG_QWEN4_MAMBA_ARGS="
+Environment="SGLANG_QWEN4_SPECULATIVE_ARGS=--speculative-algorithm NEXTN --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4"
+EnvironmentFile=-%h/.config/opencode-backends/context_length.state
+Environment="CUDA_HOME=/opt/cuda"
+Environment="PATH=%h/.local/share/opencode-sglang-stack/venv/bin:%h/.local/share/opencode-sglang-stack/cuda-home/bin:/opt/cuda/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/bin"
+Environment="NVCC_PREPEND_FLAGS=-DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK"
+Environment="FLASHINFER_EXTRA_CUDAFLAGS=-DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK"
+Environment="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
+ExecStart=%h/.local/share/opencode-sglang-stack/venv/bin/sglang serve \
+  --model-path ${SGLANG_QWEN4_MODEL_PATH} \
+  --served-model-name qwen4-35b-a3b \
+  --trust-remote-code \
+  --tool-call-parser qwen4 \
+  --reasoning-parser qwen4 \
+  --qsa-indexer-dtype fp8_e4m3 \
+  --linear-attn-prefill-backend flashinfer \
+  --linear-attn-decode-backend flashinfer \
+  --mamba-ssm-dtype bfloat16 \
+  --mem-fraction-static ${SGLANG_QWEN4_MEM_FRACTION} \
+  --context-length ${SGLANG_QWEN4_CONTEXT_LENGTH} \
+  $SGLANG_QWEN4_PLE_ARGS \
+  $SGLANG_QWEN4_RADIX_ARGS \
+  $SGLANG_QWEN4_MAX_TOKENS_ARGS \
+  $SGLANG_QWEN4_PREFILL_GRAPH_ARGS \
+  --cuda-graph-max-bs-decode ${SGLANG_QWEN4_CUDA_GRAPH_MAX_BS} \
+  $SGLANG_QWEN4_MAMBA_ARGS \
+  $SGLANG_QWEN4_SPECULATIVE_ARGS \
+  --chunked-prefill-size ${SGLANG_QWEN4_CHUNKED_PREFILL_SIZE} \
+  --max-running-requests ${SGLANG_QWEN4_MAX_RUNNING_REQUESTS} \
+  --port ${SGLANG_BACKEND_PORT} \
+  --host 127.0.0.1
+
+ExecStopPost=%h/.local/share/opencode-sglang-stack/sglang_oom_handler.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

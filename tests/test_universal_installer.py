@@ -502,6 +502,7 @@ class TestUniversalInstaller(unittest.TestCase):
                 "sglang-ornith-1.5-35b.service",
                 "sglang-ornith-1.5-9b.service",
                 "sglang-qwen3.8-27b.service",
+                "sglang-qwen4-35b-a3b.service",
                 "t3-serve.service",
             ]
             for unit in expected_units:
@@ -604,6 +605,7 @@ class TestUniversalInstaller(unittest.TestCase):
             self.assertTrue((systemd_user_dir / "sglang-ornith-1.5-35b.service").is_file())
             self.assertTrue((systemd_user_dir / "sglang-ornith-1.5-9b.service").is_file())
             self.assertTrue((systemd_user_dir / "sglang-qwen3.8-27b.service").is_file())
+            self.assertTrue((systemd_user_dir / "sglang-qwen4-35b-a3b.service").is_file())
             self.assertTrue((systemd_user_dir / "t3-serve.service").is_file())
 
             # Manifest in local repo tracks them
@@ -1335,12 +1337,13 @@ class TestUniversalInstaller(unittest.TestCase):
             # Assert local-sglang was synced dynamically with canonical models only
             self.assertIn("local-sglang", synced["provider"])
             sglang_models = synced["provider"]["local-sglang"]["models"]
-            self.assertEqual(set(sglang_models.keys()), {"qwen3.8-27b", "ornith-1.5-35b", "ornith-1.5-9b"})
+            self.assertEqual(set(sglang_models.keys()), {"qwen3.8-27b", "ornith-1.5-35b", "ornith-1.5-9b", "qwen4-35b-a3b"})
 
             # Assert clean, concise display names without prefix or parenthetical bloat
             self.assertEqual(sglang_models["qwen3.8-27b"]["name"], "Qwen3.8-27B-NVFP4")
             self.assertEqual(sglang_models["ornith-1.5-35b"]["name"], "ornith 1.5 35b")
             self.assertEqual(sglang_models["ornith-1.5-9b"]["name"], "ornith 1.5 9b")
+            self.assertEqual(sglang_models["qwen4-35b-a3b"]["name"], "Qwen4-35B-A3B-NVFP4")
             self.assertNotIn("[SGLang", sglang_models["qwen3.8-27b"]["name"])
 
             # Assert primary model and role models updated to canonical local-sglang/qwen3.8-27b
@@ -1414,7 +1417,7 @@ class TestUniversalInstaller(unittest.TestCase):
             # Only canonical served_model_names appear under local-sglang (no stale alias clutter).
             self.assertEqual(
                 set(q["provider"]["local-sglang"]["models"].keys()),
-                {"qwen3.8-27b", "ornith-1.5-35b", "ornith-1.5-9b"},
+                {"qwen3.8-27b", "ornith-1.5-35b", "ornith-1.5-9b", "qwen4-35b-a3b"},
             )
 
         # 2. qwen3.8-27b resolves to the same canonical target.
@@ -1437,6 +1440,31 @@ class TestUniversalInstaller(unittest.TestCase):
             for role in heavy:
                 self.assertEqual(o["agent"][role]["model"], "local-sglang/ornith-1.5-35b", role)
             self.assertEqual(o["agent"]["scout"]["model"], "local-sglang/ornith-1.5-9b")
+
+    def test_issue91_qwen4_config_sync_and_variants(self):
+        """Test Issue #91: Qwen4 selectors route to local-sglang/qwen4-35b-a3b and preserve native variants."""
+        heavy = ("supreme-orchestrator", "team-orchestrator", "architect", "worker", "tester", "reviewer")
+        leaves = ("scout", "grunt", "summary", "compaction", "title")
+
+        for selector in ("qwen4", "qwen4-35b-a3b", "qwen4-fp8", "qwen4-bf16", "RadixArk/Qwen4-35B-A3B-NVFP4"):
+            with tempfile.TemporaryDirectory() as tmp:
+                q4 = self._sync_once(Path(tmp) / "q4", selector)
+                self.assertEqual(q4["model"], "local-sglang/qwen4-35b-a3b", selector)
+                for role in heavy:
+                    self.assertEqual(q4["agent"][role]["model"], "local-sglang/qwen4-35b-a3b", (selector, role))
+                for role in leaves:
+                    self.assertEqual(q4["agent"][role]["model"], "local-sglang/ornith-1.5-9b", (selector, role))
+                self.assertEqual(q4["small_model"], "local-sglang/ornith-1.5-9b")
+                q4_entry = q4["provider"]["local-sglang"]["models"]["qwen4-35b-a3b"]
+                self.assertEqual(set(q4_entry["variants"].keys()), {"xhigh", "high", "low", "off"})
+                for vname, vcfg in q4_entry["variants"].items():
+                    self.assertIn("reasoningEffort", vcfg)
+                    self.assertNotIn("thinkingBudget", vcfg, vname)
+
+        # Unknown model must still fall back to local-sglang/qwen3.8-27b
+        with tempfile.TemporaryDirectory() as tmp:
+            fb = self._sync_once(Path(tmp) / "fb", "totally-unknown-model")
+            self.assertEqual(fb["model"], "local-sglang/qwen3.8-27b")
 
     def test_issue56_prunes_stale_models_and_migrates_legacy_refs(self):
         """Test Issue #56: sync_opencode_json prunes stale models on catalog changes and migrates legacy model strings."""
@@ -1488,7 +1516,7 @@ class TestUniversalInstaller(unittest.TestCase):
             self.assertIn("custom-provider", synced["provider"])
             self.assertEqual(
                 set(synced["provider"]["local-sglang"]["models"].keys()),
-                {"qwen3.8-27b", "ornith-1.5-35b", "ornith-1.5-9b"},
+                {"qwen3.8-27b", "ornith-1.5-35b", "ornith-1.5-9b", "qwen4-35b-a3b"},
             )
             self.assertEqual(synced["model"], "local-sglang/qwen3.8-27b")
             self.assertEqual(synced["small_model"], "local-sglang/ornith-1.5-9b")
@@ -1513,7 +1541,7 @@ class TestUniversalInstaller(unittest.TestCase):
             )
             self.assertEqual(
                 set(resynced["provider"]["local-sglang"]["models"].keys()),
-                {"ornith-1.5-35b", "ornith-1.5-9b"},
+                {"ornith-1.5-35b", "ornith-1.5-9b", "qwen4-35b-a3b"},
             )
 
     def test_issue37_t3_antigravity_provider_sync_and_workspace_entrypoints(self):

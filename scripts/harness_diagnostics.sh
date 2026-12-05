@@ -6,7 +6,26 @@
 # ==============================================================================
 set -uo pipefail
 HOST="${SGLANG_HOST:-127.0.0.1}"; PORT="${SGLANG_PORT:-30000}"
-SERVICE="${SERVICE:-sglang-ornith-1.5-35b.service}"; BAD=0
+if [ -z "${SERVICE:-}" ]; then
+    SERVICE="sglang-ornith-1.5-35b.service"
+    if [ -r "${HOME}/.config/opencode-backends/env" ]; then
+        _env_svc="$(grep -s '^SGLANG_SERVICE=' "${HOME}/.config/opencode-backends/env" | head -n1 | cut -d'=' -f2- | tr -d '"\047')"
+        if [ -n "$_env_svc" ]; then
+            SERVICE="$_env_svc"
+        else
+            _env_primary="$(grep -s '^SGLANG_PRIMARY_MODEL=' "${HOME}/.config/opencode-backends/env" | head -n1 | cut -d'=' -f2- | tr -d '"\047')"
+            _env_primary_lc="${_env_primary,,}"
+            if [[ "$_env_primary_lc" == *"qwen4"* ]]; then
+                SERVICE="sglang-qwen4-35b-a3b.service"
+            elif [[ "$_env_primary_lc" == *"27b"* || "$_env_primary_lc" == *"qwen"* ]]; then
+                SERVICE="sglang-qwen3.8-27b.service"
+            elif [[ "$_env_primary_lc" == *"9b"* ]]; then
+                SERVICE="sglang-ornith-1.5-9b.service"
+            fi
+        fi
+    fi
+fi
+BAD=0
 echo "== OpenCode harness diagnostics ($(date '+%F %T')) =="
 if command -v systemctl >/dev/null 2>&1; then
     st="$(systemctl --user is-active "$SERVICE" 2>/dev/null || true)"; st="${st:-unknown}"
@@ -52,5 +71,20 @@ if (exec 3<>"/dev/tcp/${HOST}/${PORT}") 2>/dev/null; then
     else echo "requests metrics endpoint unavailable"; fi
 else echo "port     ${HOST}:${PORT} NOT reachable"; BAD=1; fi
 ctx="${HOME}/.config/opencode-backends/context_length.state"
-[ -r "$ctx" ] && echo "context  $(cat "$ctx")" || echo "context  baseline (262144)"
+if [ -r "$ctx" ]; then
+    echo "context  $(cat "$ctx")"
+else
+    _base_ctx="262144"
+    _svc_lc="${SERVICE,,}"
+    _ctx_key="SGLANG_CONTEXT_LENGTH"
+    if [[ "$_svc_lc" == *"qwen4"* ]]; then _ctx_key="SGLANG_QWEN4_CONTEXT_LENGTH"
+    elif [[ "$_svc_lc" == *"27b"* || "$_svc_lc" == *"qwen"* ]]; then _ctx_key="SGLANG_27B_CONTEXT_LENGTH"
+    elif [[ "$_svc_lc" == *"9b"* ]]; then _ctx_key="SGLANG_9B_CONTEXT_LENGTH"
+    fi
+    if [ -r "${HOME}/.config/opencode-backends/env" ]; then
+        _env_ctx="$(grep -s "^${_ctx_key}=" "${HOME}/.config/opencode-backends/env" | tail -n1 | cut -d'=' -f2- | tr -d '"\047')"
+        [[ "$_env_ctx" =~ ^[0-9]+$ ]] && [ "$_env_ctx" -gt 0 ] && _base_ctx="$_env_ctx"
+    fi
+    echo "context  baseline (${_base_ctx})"
+fi
 exit $BAD

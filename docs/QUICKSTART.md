@@ -27,6 +27,25 @@ Configures SGLang for Qwen 3.8 27B Dense (`qwen3.8-27b`, HuggingFace model path 
 ./install.sh --sglang-model qwen3.8
 ```
 
+### Install with Qwen4-35B-A3B MoE (Optional, `>=32 GB` VRAM)
+Configures SGLang for Qwen4-35B-A3B (`sglang-qwen4-35b-a3b.service`, native 1M context, `qwen4` tool/reasoning parsers, `xhigh`/`high`/`low`/`off` reasoning effort). Requires SGLang PR #55182 (`sgl-project/sglang` branch `qwen4` or Docker `lmsysorg/sglang:qwen4`), `torch==2.14.1`, `flashinfer_python[cu13]==0.7.4`, `transformers>=5.19.0`, and `tiktoken`:
+```bash
+# Default NVFP4 (RadixArk/Qwen4-35B-A3B-NVFP4) — >=32 GB VRAM (+ >=32 GB host RAM for PLE offload on 32-48 GB GPUs):
+./install.sh --sglang-model qwen4
+
+# Optional FP8 (Qwen/Qwen4-35B-A3B-FP8, >=48 GB VRAM w/ PLE offload or >=80 GB pure GPU) or BF16 (Qwen/Qwen4-35B-A3B, >=80 GB VRAM):
+./install.sh --sglang-model qwen4-fp8
+./install.sh --sglang-model qwen4-bf16
+```
+| GPU VRAM | Host RAM | Default NVFP4 Sizing (`qwen4`) |
+| :--- | :--- | :--- |
+| `128 GB` unified (DGX Spark) | unified | Pure GPU (`--no-ple-offload-embedding`), 256k context, MTP enabled |
+| `>=80 GB` (RTX PRO 6000 96 GB / H100) | any | Pure GPU (`--no-ple-offload-embedding`), 256k context, MTP enabled |
+| `64–80 GB` | any | Pure GPU (`--no-ple-offload-embedding`), 131k context, MTP enabled |
+| `48–64 GB` | `>=32 GB` | PLE `pinned` offload, 131k context, MTP enabled |
+| `32 GB` (RTX 5090) | `>=32 GB` (`>=64 GB` rec. on WSL2) | PLE `pinned` offload, `mem_fraction=0.93`, `max_total_tokens=16384`, `--disable-radix-cache`, prefill CUDA graph disabled, decode `max_bs=4`, MTP enabled |
+| `<32 GB` VRAM or `<32 GB` RAM (for PLE) | — | Unsupported (installer refuses download/start unless `--force-unsupported-vram`) |
+
 ### T3 Code (`t3 serve`) Unified Web UI Server
 The T3 Code unified frontend server listening on port `3773` is set up and enabled by default on standard installs (and honors `--no-t3` / `--without-t3` to disable). If the `t3` CLI is not yet installed on the machine, install it anytime via `curl -fsSL https://t3.codes/install.sh | sh`:
 ```bash

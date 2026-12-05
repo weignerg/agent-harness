@@ -42,22 +42,28 @@ detect_service() {
         echo "$SGLANG_SERVICE"
         return
     fi
-    if [ -f "${HOME}/.config/opencode-backends/env" ]; then
+    local env_primary="${SGLANG_PRIMARY_MODEL:-}"
+    if [ -z "$env_primary" ] && [ -f "${HOME}/.config/opencode-backends/env" ]; then
         local env_svc
         env_svc="$(grep -s '^SGLANG_SERVICE=' "${HOME}/.config/opencode-backends/env" | head -n1 | cut -d'=' -f2- | tr -d '"\047')"
         if [ -n "$env_svc" ]; then
             echo "$env_svc"
             return
         fi
-        local env_primary
         env_primary="$(grep -s '^SGLANG_PRIMARY_MODEL=' "${HOME}/.config/opencode-backends/env" | head -n1 | cut -d'=' -f2- | tr -d '"\047')"
-        if [[ "$env_primary" == *"27b"* || "$env_primary" == *"qwen"* ]]; then
+    fi
+    if [ -n "$env_primary" ]; then
+        local env_primary_lc="${env_primary,,}"
+        if [[ "$env_primary_lc" == *"qwen4"* ]]; then
+            echo "sglang-qwen4-35b-a3b.service"
+            return
+        elif [[ "$env_primary_lc" == *"27b"* || "$env_primary_lc" == *"qwen"* ]]; then
             echo "sglang-qwen3.8-27b.service"
             return
-        elif [[ "$env_primary" == *"9b"* ]]; then
+        elif [[ "$env_primary_lc" == *"9b"* ]]; then
             echo "sglang-ornith-1.5-9b.service"
             return
-        elif [[ "$env_primary" == *"35b"* ]]; then
+        elif [[ "$env_primary_lc" == *"35b"* ]]; then
             echo "sglang-ornith-1.5-35b.service"
             return
         fi
@@ -68,14 +74,19 @@ detect_service() {
 SERVICE="$(detect_service)"
 STATE_DIR="${HOME}/.config/opencode-backends"
 STATE="${STATE_DIR}/context_length.state"
+ENV_FILE="${STATE_DIR}/env"
 
 LADDER=(262144 131072 65536 32768)
+QWEN4_LADDER=(262144 131072 65536 32768 16384 8192)
 MAMBA_LADDER=(8 5 3)
 
 service_tag() {
-    if [[ "$SERVICE" == *"27b"* || "$SERVICE" == *"qwen"* ]]; then
+    local svc_lc="${SERVICE,,}"
+    if [[ "$svc_lc" == *"qwen4"* ]]; then
+        echo "QWEN4"
+    elif [[ "$svc_lc" == *"27b"* || "$svc_lc" == *"qwen"* ]]; then
         echo "27B"
-    elif [[ "$SERVICE" == *"9b"* ]]; then
+    elif [[ "$svc_lc" == *"9b"* ]]; then
         echo "9B"
     else
         echo "35B"
@@ -86,9 +97,10 @@ state_key() {
     local tag
     tag="$(service_tag)"
     case "$tag" in
-        27B) echo "SGLANG_27B_CONTEXT_LENGTH" ;;
-        9B)  echo "SGLANG_9B_CONTEXT_LENGTH" ;;
-        *)   echo "SGLANG_CONTEXT_LENGTH" ;;
+        QWEN4) echo "SGLANG_QWEN4_CONTEXT_LENGTH" ;;
+        27B)   echo "SGLANG_27B_CONTEXT_LENGTH" ;;
+        9B)    echo "SGLANG_9B_CONTEXT_LENGTH" ;;
+        *)     echo "SGLANG_CONTEXT_LENGTH" ;;
     esac
 }
 
@@ -104,11 +116,40 @@ cg_bs_key() {
     echo "SGLANG_$(service_tag)_CUDA_GRAPH_MAX_BS"
 }
 
+spec_key() {
+    echo "SGLANG_$(service_tag)_SPECULATIVE_ARGS"
+}
+
+max_tokens_key() {
+    echo "SGLANG_$(service_tag)_MAX_TOKENS_ARGS"
+}
+
+has_state_key() {
+    local key="$1"
+    [ -r "$STATE" ] && grep -qE "^${key}=" "$STATE" 2>/dev/null
+}
+
 read_state_val() {
     local key="$1"
     if [ -r "$STATE" ]; then
         local raw
         raw="$(grep -E "^${key}=" "$STATE" 2>/dev/null | tail -1 | cut -d'=' -f2- || true)"
+        raw="${raw#\"}"
+        raw="${raw%\"}"
+        printf '%s' "$raw"
+    fi
+}
+
+has_env_key() {
+    local key="$1"
+    [ -r "$ENV_FILE" ] && grep -qE "^${key}=" "$ENV_FILE" 2>/dev/null
+}
+
+read_env_val() {
+    local key="$1"
+    if [ -r "$ENV_FILE" ]; then
+        local raw
+        raw="$(grep -E "^${key}=" "$ENV_FILE" 2>/dev/null | tail -1 | cut -d'=' -f2- || true)"
         raw="${raw#\"}"
         raw="${raw%\"}"
         printf '%s' "$raw"
@@ -134,6 +175,25 @@ write_state_kv() {
     mv "$t" "$STATE"
 }
 
+write_state_kv_allow_empty() {
+    local key="$1"
+    local val="$2"
+    mkdir -p "$STATE_DIR"
+    local t
+    t="$(mktemp "${STATE}.XXXXXX")"
+    if [ -r "$STATE" ]; then
+        grep -v "^${key}=" "$STATE" > "$t" || true
+    fi
+    if [ -z "$val" ]; then
+        printf '%s=""\n' "$key" >> "$t"
+    elif [[ "$val" =~ [[:space:]] ]]; then
+        printf '%s="%s"\n' "$key" "$val" >> "$t"
+    else
+        printf '%s=%s\n' "$key" "$val" >> "$t"
+    fi
+    mv "$t" "$STATE"
+}
+
 remove_state_key() {
     local key="$1"
     if [ -r "$STATE" ]; then
@@ -153,14 +213,29 @@ current() {
         local env_val="${!key:-}"
         if [[ "$env_val" =~ ^[0-9]+$ ]]; then
             v="$env_val"
+        else
+            local file_val
+            file_val="$(read_env_val "$key")"
+            if [[ "$file_val" =~ ^[0-9]+$ ]]; then
+                v="$file_val"
+            fi
         fi
     fi
     echo "${v:-${LADDER[0]}}"
 }
 
 current_prefill_graph() {
-    local v
-    v="$(read_state_val "$(prefill_key)")"
+    local pkey v
+    pkey="$(prefill_key)"
+    if has_state_key "$pkey"; then
+        v="$(read_state_val "$pkey")"
+    elif [ "${!pkey+set}" = "set" ]; then
+        v="${!pkey}"
+    elif has_env_key "$pkey"; then
+        v="$(read_env_val "$pkey")"
+    else
+        v=""
+    fi
     if [ -n "$v" ]; then
         echo "$v"
     else
@@ -169,8 +244,17 @@ current_prefill_graph() {
 }
 
 current_mamba_size() {
-    local v
-    v="$(read_state_val "$(mamba_key)")"
+    local mkey v
+    mkey="$(mamba_key)"
+    if has_state_key "$mkey"; then
+        v="$(read_state_val "$mkey")"
+    elif [ "${!mkey+set}" = "set" ]; then
+        v="${!mkey}"
+    elif has_env_key "$mkey"; then
+        v="$(read_env_val "$mkey")"
+    else
+        v=""
+    fi
     if [[ "$v" =~ --max-mamba-cache-size[[:space:]]+([0-9]+) ]]; then
         echo "${BASH_REMATCH[1]}"
     else
@@ -179,9 +263,71 @@ current_mamba_size() {
 }
 
 current_cg_bs() {
-    local v
-    v="$(read_state_val "$(cg_bs_key)")"
+    local ckey v
+    ckey="$(cg_bs_key)"
+    v="$(read_state_val "$ckey")"
+    if [ -z "$v" ] || ! [[ "$v" =~ ^[0-9]+$ ]]; then
+        local env_val="${!ckey:-}"
+        if [[ "$env_val" =~ ^[0-9]+$ ]]; then
+            v="$env_val"
+        else
+            local file_val
+            file_val="$(read_env_val "$ckey")"
+            if [[ "$file_val" =~ ^[0-9]+$ ]]; then
+                v="$file_val"
+            fi
+        fi
+    fi
     echo "${v:-8}"
+}
+
+current_speculative() {
+    local skey
+    skey="$(spec_key)"
+    if has_state_key "$skey"; then
+        local v
+        v="$(read_state_val "$skey")"
+        if [ -z "$v" ]; then
+            echo "disabled"
+        else
+            echo "$v"
+        fi
+    elif [ "${!skey+set}" = "set" ]; then
+        if [ -z "${!skey}" ]; then
+            echo "disabled"
+        else
+            echo "${!skey}"
+        fi
+    elif has_env_key "$skey"; then
+        local fv
+        fv="$(read_env_val "$skey")"
+        if [ -z "$fv" ]; then
+            echo "disabled"
+        else
+            echo "$fv"
+        fi
+    else
+        echo "enabled"
+    fi
+}
+
+current_max_tokens() {
+    local tkey v
+    tkey="$(max_tokens_key)"
+    if has_state_key "$tkey"; then
+        v="$(read_state_val "$tkey")"
+    elif [ "${!tkey+set}" = "set" ]; then
+        v="${!tkey}"
+    elif has_env_key "$tkey"; then
+        v="$(read_env_val "$tkey")"
+    else
+        v=""
+    fi
+    if [ -n "$v" ]; then
+        echo "$v"
+    else
+        echo "auto"
+    fi
 }
 
 write_state() {
@@ -192,13 +338,41 @@ reset_service_state() {
     remove_state_key "$(prefill_key)"
     remove_state_key "$(mamba_key)"
     remove_state_key "$(cg_bs_key)"
-    write_state "${LADDER[0]}"
+    if [ "$(service_tag)" = "QWEN4" ]; then
+        remove_state_key "$(spec_key)"
+        remove_state_key "$(max_tokens_key)"
+        remove_state_key "$(state_key)"
+    else
+        write_state "${LADDER[0]}"
+    fi
+}
+
+step_disable_speculative() {
+    if [ "$(service_tag)" != "QWEN4" ]; then
+        return 1
+    fi
+    local skey
+    skey="$(spec_key)"
+    if [ "$(current_speculative)" = "disabled" ]; then
+        return 1
+    fi
+    write_state_kv_allow_empty "$skey" ""
+    STEP_DESC="disabled MTP speculative decoding (${skey}=\"\"; prefill=$(current_prefill_graph), mamba=$(current_mamba_size), context=$(current))"
+    return 0
 }
 
 step_disable_prefill() {
     local pkey cur_p
     pkey="$(prefill_key)"
-    cur_p="$(read_state_val "$pkey")"
+    cur_p="$(current_prefill_graph)"
+    if [ "$(service_tag)" = "QWEN4" ]; then
+        if [[ "$cur_p" == *"disabled"* ]]; then
+            return 1
+        fi
+        write_state_kv "$pkey" "--cuda-graph-backend-prefill disabled"
+        STEP_DESC="disabled prefill CUDA graph (${pkey}=\"--cuda-graph-backend-prefill disabled\"; Mamba cache=$(current_mamba_size), context=$(current))"
+        return 0
+    fi
     if [[ "$cur_p" == *"--disable-prefill-cuda-graph"* ]]; then
         return 1
     fi
@@ -223,10 +397,14 @@ step_mamba_cache() {
     if [ -z "$next_m" ]; then
         return 1
     fi
-    local mval="--max-mamba-cache-size ${next_m} --mamba-radix-cache-strategy extra_buffer --mamba-ssm-dtype float32"
+    local ssm_dtype="float32"
+    if [ "$(service_tag)" = "QWEN4" ]; then
+        ssm_dtype="bfloat16"
+    fi
+    local mval="--max-mamba-cache-size ${next_m} --mamba-radix-cache-strategy extra_buffer --mamba-ssm-dtype ${ssm_dtype}"
     write_state_kv "$(mamba_key)" "$mval"
     local extra=""
-    if [ "$next_m" -le 3 ]; then
+    if [ "$(service_tag)" = "QWEN4" ] || [ "$next_m" -le 3 ]; then
         write_state_kv "$(cg_bs_key)" "4"
         extra=", decode_cg_bs=4"
     fi
@@ -238,9 +416,13 @@ step_context_length() {
     local cur next
     cur="$(current)"
     next="$cur"
-    for i in "${!LADDER[@]}"; do
-        if [ "${LADDER[$i]}" -lt "$cur" ]; then
-            next="${LADDER[$i]}"
+    local active_ladder=("${LADDER[@]}")
+    if [ "$(service_tag)" = "QWEN4" ]; then
+        active_ladder=("${QWEN4_LADDER[@]}")
+    fi
+    for i in "${!active_ladder[@]}"; do
+        if [ "${active_ladder[$i]}" -lt "$cur" ]; then
+            next="${active_ladder[$i]}"
             break
         fi
     done
@@ -248,6 +430,11 @@ step_context_length() {
         return 1
     fi
     write_state "$next"
+    if [ "$(service_tag)" = "QWEN4" ]; then
+        if [ "$(current_max_tokens)" != "auto" ] || [ "$next" -le 32768 ]; then
+            write_state_kv "$(max_tokens_key)" "--max-total-tokens ${next}"
+        fi
+    fi
     STEP_DESC="stepped context ${cur} -> ${next}"
     return 0
 }
@@ -255,6 +442,46 @@ step_context_length() {
 apply_progressive_fallback() {
     local mode="$1"
     STEP_DESC=""
+    if [ "$(service_tag)" = "QWEN4" ]; then
+        case "$mode" in
+            speculative)
+                step_disable_speculative && return 0
+                step_disable_prefill && return 0
+                step_mamba_cache && return 0
+                step_context_length && return 0
+                return 1
+                ;;
+            prefill)
+                step_disable_prefill && return 0
+                step_disable_speculative && return 0
+                step_mamba_cache && return 0
+                step_context_length && return 0
+                return 1
+                ;;
+            mamba)
+                step_disable_speculative && return 0
+                step_mamba_cache && return 0
+                step_disable_prefill && return 0
+                step_context_length && return 0
+                return 1
+                ;;
+            context)
+                step_context_length && return 0
+                return 1
+                ;;
+            auto|oom)
+                step_disable_speculative && return 0
+                step_disable_prefill && return 0
+                step_mamba_cache && return 0
+                step_context_length && return 0
+                return 1
+                ;;
+            *)
+                echo "sglang_oom_handler: unknown fallback mode: $mode" >&2
+                return 2
+                ;;
+        esac
+    fi
     case "$mode" in
         prefill)
             step_disable_prefill && return 0
@@ -295,12 +522,20 @@ while [ $# -gt 0 ]; do
             exit 0
             ;;
         --status-all)
-            echo "service=${SERVICE} context=$(current) prefill_graph=$(current_prefill_graph) mamba_cache=$(current_mamba_size) decode_cg_bs=$(current_cg_bs)"
+            if [ "$(service_tag)" = "QWEN4" ]; then
+                echo "service=${SERVICE} context=$(current) speculative=$(current_speculative) prefill_graph=$(current_prefill_graph) mamba_cache=$(current_mamba_size) decode_cg_bs=$(current_cg_bs) max_tokens=$(current_max_tokens)"
+            else
+                echo "service=${SERVICE} context=$(current) prefill_graph=$(current_prefill_graph) mamba_cache=$(current_mamba_size) decode_cg_bs=$(current_cg_bs)"
+            fi
             exit 0
             ;;
         --reset)
             reset_service_state
-            echo "Reset ${SERVICE}: context=${LADDER[0]}, prefill_graph=enabled, mamba_cache=auto, decode_cg_bs=8"
+            if [ "$(service_tag)" = "QWEN4" ]; then
+                echo "Reset ${SERVICE}: context=${LADDER[0]}, speculative=enabled, prefill_graph=enabled, mamba_cache=auto, decode_cg_bs=8, max_tokens=auto"
+            else
+                echo "Reset ${SERVICE}: context=${LADDER[0]}, prefill_graph=enabled, mamba_cache=auto, decode_cg_bs=8"
+            fi
             exit 0
             ;;
         --fallback-step)
@@ -311,7 +546,7 @@ while [ $# -gt 0 ]; do
             NO_RESTART=true
             ;;
         *)
-            echo "Usage: $0 [--status|--status-all|--reset|--fallback-step auto|prefill|mamba|context [--no-restart]]" >&2
+            echo "Usage: $0 [--status|--status-all|--reset|--fallback-step auto|speculative|prefill|mamba|context [--no-restart]]" >&2
             exit 2
             ;;
     esac

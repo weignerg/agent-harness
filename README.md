@@ -14,7 +14,7 @@
 - 🧠 [Obsidian Vaults & ColBERT Memory](docs/vault_and_memory_guide.md) (`docs/vault_and_memory_guide.md`) — FastMCP `vault-memory`, CPU late-interaction scoring, and sub-vaults.
 - ⚡ [Inference & Hardware Tuning Guide](docs/inference_architecture.md) (`docs/inference_architecture.md`) — SGLang RadixAttention, NVFP4 precision, OOM recovery, and GPU probing.
 - 🏛️ [Master Specification & Unified Architecture](docs/unified_architecture.md) (`docs/unified_architecture.md`) — Polymorphic engine, state machines, and multi-CLI governance.
-- 🪟 [Windows (WSL) One-Command Install](docs/WINDOWS.md) (`docs/WINDOWS.md`) — Windows 10/11 WSL2 self-extracting installer: download `install-agent-harness-v0.7.9-windows10-11.ps1` and run a single command to provision WSL, self-extract the runtime tree, and install the harness inside WSL.
+- 🪟 [Windows (WSL) One-Command Install](docs/WINDOWS.md) (`docs/WINDOWS.md`) — Windows 10/11 WSL2 self-extracting installer: download `install-agent-harness-v0.8.0-windows10-11.ps1` and run a single command to provision WSL, self-extract the runtime tree, and install the harness inside WSL.
 
 ---
 
@@ -32,6 +32,11 @@
 # The clean `qwen3.8` alias resolves to the same model; local-sglang/qwen-3.8-nvfp4
 # (Qwen3.8-27B-NVFP4) is the designated fallback target for any unmatched selection:
 ./install.sh --sglang-model qwen3.8
+
+# Or install with Qwen4-35B-A3B MoE (optional; requires >=32 GB VRAM + SGLang PR #55182 + tiktoken):
+./install.sh --sglang-model qwen4       # RadixArk/Qwen4-35B-A3B-NVFP4 (>=32 GB VRAM; PLE offload on 32-48 GB)
+./install.sh --sglang-model qwen4-fp8   # Qwen/Qwen4-35B-A3B-FP8 (>=48 GB VRAM w/ PLE offload; >=80 GB pure GPU)
+./install.sh --sglang-model qwen4-bf16  # Qwen/Qwen4-35B-A3B (>=80 GB VRAM)
 
 # Install with T3 Code (t3 serve) web UI server on port 3773:
 ./install.sh --with-t3
@@ -194,18 +199,18 @@ Security is enabled by default (`WITH_FIREWALL=true`). The installer stages host
 ### Self-Extracting Release Installers (Linux & Windows WSL2)
 
 Releases ship **exactly two** self-extracting installers (no separate source tarball):
-- **Linux (distro-agnostic):** `install-agent-harness-v0.7.9-linux.sh`
-- **Windows 10/11 (WSL2):** `install-agent-harness-v0.7.9-windows10-11.ps1`
+- **Linux (distro-agnostic):** `install-agent-harness-v0.8.0-linux.sh`
+- **Windows 10/11 (WSL2):** `install-agent-harness-v0.8.0-windows10-11.ps1`
 
 ```bash
 # Linux: download and run directly
-chmod +x ./install-agent-harness-v0.7.9-linux.sh
-./install-agent-harness-v0.7.9-linux.sh
+chmod +x ./install-agent-harness-v0.8.0-linux.sh
+./install-agent-harness-v0.8.0-linux.sh
 ```
 
 ```powershell
 # Windows 10/11 (WSL2): download and run one command (see docs/WINDOWS.md)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agent-harness-v0.7.9-windows10-11.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-agent-harness-v0.8.0-windows10-11.ps1
 ```
 
 Build both artifacts locally from a checkout with:

@@ -217,8 +217,21 @@ def compile_agents(
     effective_profile = model_profile or os.environ.get("SGLANG_MODEL_PROFILE") or os.environ.get("MODEL_PROFILE")
 
     if not effective_model and effective_profile:
+        prof_norm = effective_profile.strip().lower()
         if effective_profile in profiles:
             effective_model = profiles[effective_profile].get("workhorse")
+        elif prof_norm in profiles:
+            effective_model = profiles[prof_norm].get("workhorse")
+        elif prof_norm in (
+            "qwen4", "qwen4-35b", "qwen4-35b-a3b",
+            "qwen4-nvfp4", "qwen4-35b-a3b-nvfp4",
+            "qwen4-fp8", "qwen4-35b-a3b-fp8",
+            "qwen4-bf16", "qwen4-35b-a3b-bf16",
+            "radixark/qwen4-35b-a3b-nvfp4",
+            "qwen/qwen4-35b-a3b-fp8",
+            "qwen/qwen4-35b-a3b",
+        ):
+            effective_model = "local-sglang/qwen4-35b-a3b"
         elif effective_profile in ("qwen3.8-27b", "27b-nvfp4", "27b-q6"):
             effective_model = "local-sglang/qwen3.8-27b"
         elif effective_profile in ("ornith-1.5-35b", "ornith-35b"):

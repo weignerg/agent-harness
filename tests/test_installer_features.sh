@@ -1192,7 +1192,7 @@ assert 'custom-prov' in d.get('provider', {})
 assert 'local-sglang' in d['provider']
 assert 'ornith-local' not in d['provider']
 sglang_models = d['provider']['local-sglang'].get('models', {})
-assert set(sglang_models.keys()) == {'qwen3.8-27b', 'ornith-1.5-35b', 'ornith-1.5-9b'}, sglang_models.keys()
+assert set(sglang_models.keys()) == {'qwen3.8-27b', 'ornith-1.5-35b', 'ornith-1.5-9b', 'qwen4-35b-a3b'}, sglang_models.keys()
 assert sglang_models['qwen3.8-27b'].get('name') == 'Qwen3.8-27B-NVFP4'
 assert sglang_models['ornith-1.5-35b'].get('name') in ('ornith 1.5 35b', 'Ornith 1.5 35B-A3B')
 assert sglang_models['ornith-1.5-9b'].get('name') in ('ornith 1.5 9b', 'Ornith 1.5 9B')
@@ -1405,6 +1405,63 @@ else
     fail "ensure_nodejs pending-sudo quoting or <22 post-check failed"
 fi
 rm -rf "${SANDBOX_NODE}" 2>/dev/null || true
+
+# --- Test 38: Qwen4-35B-A3B Dry-Run Hardware Tiers & Warmup Branch (Issue #91) ---
+echo "[Test 38] Verifying Qwen4-35B-A3B dry-run sizing, unsupported refusal, and verified warmup flags..."
+SANDBOX_Q4="$(mktemp -d /tmp/installer-test-qwen4-XXXXXX)"
+
+# 38a: RTX 5090 (32 GB) + qwen4 -> NVFP4 checkpoint with PLE offload
+Q4_5090_OUT="$(USER_HOME="${SANDBOX_Q4}" HOME="${SANDBOX_Q4}" "${INSTALL_SCRIPT}" --target=opencode --dry-run --sglang-model qwen4 --override-gpu rtx-5090 --non-interactive 2>&1 || true)"
+if echo "${Q4_5090_OUT}" | grep -q "RadixArk/Qwen4-35B-A3B-NVFP4" && \
+   echo "${Q4_5090_OUT}" | grep -q '"ple_offload_embedding": true'; then
+    pass "Qwen4 dry-run on RTX 5090 (32 GB) selects RadixArk/Qwen4-35B-A3B-NVFP4 with PLE offload"
+else
+    fail "Qwen4 dry-run on RTX 5090 failed"
+fi
+
+# 38b: RTX PRO 6000 (96 GB) + qwen4-fp8 and qwen4-bf16 -> precision checkpoints resolved cleanly
+Q4_FP8_OUT="$(USER_HOME="${SANDBOX_Q4}" HOME="${SANDBOX_Q4}" "${INSTALL_SCRIPT}" --target=opencode --dry-run --sglang-model qwen4-fp8 --override-gpu "NVIDIA RTX PRO 6000 Blackwell, 98304, 12.0" --non-interactive 2>&1 || true)"
+Q4_BF16_OUT="$(USER_HOME="${SANDBOX_Q4}" HOME="${SANDBOX_Q4}" "${INSTALL_SCRIPT}" --target=opencode --dry-run --sglang-model qwen4-bf16 --override-gpu "NVIDIA RTX PRO 6000 Blackwell, 98304, 12.0" --non-interactive 2>&1 || true)"
+if echo "${Q4_FP8_OUT}" | grep -q "Qwen/Qwen4-35B-A3B-FP8" && \
+   echo "${Q4_BF16_OUT}" | grep -q "Qwen/Qwen4-35B-A3B"; then
+    pass "Qwen4 dry-run resolves qwen4-fp8 and qwen4-bf16 checkpoints on 96 GB GPU"
+else
+    fail "Qwen4 dry-run FP8/BF16 checkpoint resolution failed"
+fi
+
+# 38c: RTX 4090 (24 GB) + qwen4 -> prominent unsupported warning/refusal
+Q4_4090_OUT="$(USER_HOME="${SANDBOX_Q4}" HOME="${SANDBOX_Q4}" "${INSTALL_SCRIPT}" --target=opencode --dry-run --sglang-model qwen4 --override-gpu rtx-4090 --non-interactive 2>&1 || true)"
+if echo "${Q4_4090_OUT}" | grep -qi "unsupported" && \
+   echo "${Q4_4090_OUT}" | grep -qi "refuse"; then
+    pass "Qwen4 dry-run on RTX 4090 (24 GB) emits unsupported warning/refusal"
+else
+    fail "Qwen4 dry-run on RTX 4090 did not emit unsupported warning/refusal"
+fi
+
+# 38d: warmup_sglang_service Qwen4 branch emits verified flags and NEVER --disable-cuda-graph
+if python3 -c "
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')
+m = re.search(r'if \[\[ \"\\\$model_name\" == \"qwen4-35b-a3b\".*?\n    else\n', text, re.S)
+assert m, 'Qwen4 warmup branch not found'
+branch = m.group(0)
+for tok in (
+    '--trust-remote-code',
+    '--tool-call-parser qwen4',
+    '--reasoning-parser qwen4',
+    '--cuda-graph-backend-prefill disabled',
+    '--cuda-graph-backend-decode disabled',
+    '--mamba-ssm-dtype bfloat16',
+):
+    assert tok in branch, f'Missing token in Qwen4 warmup branch: {tok}'
+for bad in ('--disable-cuda-graph', '--quantization', '--kv-cache-dtype', '--mamba-scheduler-strategy'):
+    assert bad not in branch, f'Forbidden token in Qwen4 warmup branch: {bad}'
+" "${INSTALL_SCRIPT}"; then
+    pass "warmup_sglang_service Qwen4 branch uses verified flags and omits --disable-cuda-graph/--quantization/--kv-cache-dtype"
+else
+    fail "warmup_sglang_service Qwen4 branch verification failed"
+fi
+rm -rf "${SANDBOX_Q4}" 2>/dev/null || true
 
 echo "================================================================================"
 echo "📊 TEST RESULTS: ${TESTS_PASSED} Passed, ${TESTS_FAILED} Failed"

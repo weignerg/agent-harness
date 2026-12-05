@@ -83,7 +83,7 @@ Options:
   --format <fmt>         Output format: json (default), env, or flags
   --override-gpu <type>  Force profile: rtx-5090 | rtx-pro-6000 | rtx-spark | rtx-4090 | rtx-4080 | rtx-4070 | fallback
   --target-context <int> Desired target context window size
-  --model <model>        Query sizing for model: ornith-1.5-35b | qwen3.8-27b | ornith-1.5-9b
+  --model <model>        Query sizing for model: ornith-1.5-35b | qwen3.8-27b | ornith-1.5-9b | qwen4-35b-a3b
   -h, --help             Show this help
 EOF
             exit 0
@@ -333,14 +333,146 @@ elif [[ "$VRAM_GB" -ge 8 ]]; then
     MODEL="ornith-1.5-9b"
 fi
 
+# Qwen4 precision & model selection (must precede 35b / qwen matchers)
+Q4_PREC="nvfp4"
+Q4_MODEL_PATH="RadixArk/Qwen4-35B-A3B-NVFP4"
 if [ -n "$SELECTED_MODEL" ]; then
-    case "${SELECTED_MODEL,,}" in
+    sm_lower="${SELECTED_MODEL,,}"
+    case "$sm_lower" in
+        qwen4-fp8|qwen4-35b-a3b-fp8|qwen/qwen4-35b-a3b-fp8)
+            MODEL="qwen4-35b-a3b"; Q4_PREC="fp8"; Q4_MODEL_PATH="Qwen/Qwen4-35B-A3B-FP8"
+            ;;
+        qwen4-bf16|qwen4-35b-a3b-bf16|qwen/qwen4-35b-a3b)
+            MODEL="qwen4-35b-a3b"; Q4_PREC="bf16"; Q4_MODEL_PATH="Qwen/Qwen4-35B-A3B"
+            ;;
+        qwen4|qwen4-35b|qwen4-35b-a3b|qwen4-nvfp4|qwen4-35b-a3b-nvfp4|radixark/qwen4-35b-a3b-nvfp4)
+            MODEL="qwen4-35b-a3b"; Q4_PREC="nvfp4"; Q4_MODEL_PATH="RadixArk/Qwen4-35B-A3B-NVFP4"
+            ;;
         *ornith-1.5-35b*|*ornith-35b*|35b) MODEL="ornith-1.5-35b" ;;
         *qwen3.8*|*qwen-3.8*|*27b*) MODEL="qwen3.8-27b" ;;
         *ornith-1.5-9b*|*ornith-9b*|9b) MODEL="ornith-1.5-9b" ;;
         *) echo "❌ Unknown --model value: $SELECTED_MODEL" >&2; exit 1 ;;
     esac
 fi
+
+# Compute Qwen4-35B-A3B sizing (NVFP4 / FP8 / BF16) strictly from measured VRAM_GB & HOST_RAM_GB
+Q4_SUPPORTED=false
+Q4_UNSUPPORTED_REASON=""
+Q4_PLE_OFFLOAD=true
+Q4_PLE_BACKEND="pinned"
+Q4_MEM=0.90
+Q4_CTX=0
+Q4_MAX_TOTAL_TOKENS="0"
+Q4_MAX_RUNNING_REQUESTS=1
+Q4_CHUNKED_PREFILL_SIZE=512
+Q4_DISABLE_RADIX_CACHE=true
+Q4_DISABLE_PREFILL_CG=true
+Q4_CG_MAX_BS=4
+Q4_SPECULATIVE=false
+Q4_MODE="unsupported"
+IS_SPARK_GPU=false
+[[ "$name_lower" == *"spark"* ]] && IS_SPARK_GPU=true
+
+if [ "$Q4_PREC" = "fp8" ]; then
+    if [[ "$VRAM_GB" -ge 78 || "$IS_SPARK_GPU" = true ]]; then
+        Q4_SUPPORTED=true; Q4_PLE_OFFLOAD=false; Q4_MEM=0.90
+        [ "$IS_SPARK_GPU" = true ] && Q4_MEM=0.92
+        Q4_CTX=131072; [ -n "$TARGET_CONTEXT" ] && Q4_CTX="$TARGET_CONTEXT"
+        Q4_MAX_TOTAL_TOKENS="null"; Q4_MAX_RUNNING_REQUESTS=4
+        Q4_CHUNKED_PREFILL_SIZE=2048; [[ "$VRAM_GB" -ge 94 || "$IS_SPARK_GPU" = true ]] && Q4_CHUNKED_PREFILL_SIZE=4096
+        Q4_DISABLE_RADIX_CACHE=false; Q4_DISABLE_PREFILL_CG=false; Q4_CG_MAX_BS=8; Q4_SPECULATIVE=true
+        Q4_MODE="pure-gpu"; [ "$IS_SPARK_GPU" = true ] && Q4_MODE="unified-memory"
+    elif [[ "$VRAM_GB" -ge 44 ]]; then
+        if [[ "$HOST_RAM_GB" -ge 30 ]]; then
+            Q4_SUPPORTED=true; Q4_PLE_OFFLOAD=true; Q4_MEM=0.90
+            if [[ "$VRAM_GB" -ge 60 ]]; then
+                Q4_CTX=131072; Q4_MAX_TOTAL_TOKENS="null"
+            else
+                Q4_CTX=65536; Q4_MAX_TOTAL_TOKENS="65536"
+            fi
+            [ -n "$TARGET_CONTEXT" ] && Q4_CTX="$TARGET_CONTEXT"
+            Q4_MAX_RUNNING_REQUESTS=4; Q4_CHUNKED_PREFILL_SIZE=2048
+            Q4_DISABLE_RADIX_CACHE=false; Q4_DISABLE_PREFILL_CG=false; Q4_CG_MAX_BS=8; Q4_SPECULATIVE=true
+            Q4_MODE="ple-offload"
+        else
+            Q4_UNSUPPORTED_REASON="Qwen4-35B-A3B FP8 with PLE offload requires >=32 GB host RAM; detected ${HOST_RAM_GB} GB."
+        fi
+    else
+        Q4_UNSUPPORTED_REASON="Qwen4-35B-A3B FP8 requires >=44 GB VRAM; detected ${VRAM_GB} GB VRAM. Use qwen4-nvfp4 on 32 GB GPUs."
+    fi
+elif [ "$Q4_PREC" = "bf16" ]; then
+    if [[ "$VRAM_GB" -ge 120 || "$IS_SPARK_GPU" = true ]]; then
+        Q4_SUPPORTED=true; Q4_PLE_OFFLOAD=false; Q4_MEM=0.90
+        [ "$IS_SPARK_GPU" = true ] && Q4_MEM=0.92
+        Q4_CTX=131072; [ -n "$TARGET_CONTEXT" ] && Q4_CTX="$TARGET_CONTEXT"
+        Q4_MAX_TOTAL_TOKENS="null"; Q4_MAX_RUNNING_REQUESTS=4; Q4_CHUNKED_PREFILL_SIZE=2048
+        Q4_DISABLE_RADIX_CACHE=false; Q4_DISABLE_PREFILL_CG=false; Q4_CG_MAX_BS=8; Q4_SPECULATIVE=true
+        Q4_MODE="pure-gpu"; [ "$IS_SPARK_GPU" = true ] && Q4_MODE="unified-memory"
+    elif [[ "$VRAM_GB" -ge 78 ]]; then
+        if [[ "$HOST_RAM_GB" -ge 60 ]]; then
+            Q4_SUPPORTED=true; Q4_PLE_OFFLOAD=true; Q4_MEM=0.90
+            Q4_CTX=131072; [ -n "$TARGET_CONTEXT" ] && Q4_CTX="$TARGET_CONTEXT"
+            Q4_MAX_TOTAL_TOKENS="65536"; Q4_MAX_RUNNING_REQUESTS=4; Q4_CHUNKED_PREFILL_SIZE=2048
+            Q4_DISABLE_RADIX_CACHE=false; Q4_DISABLE_PREFILL_CG=false; Q4_CG_MAX_BS=8; Q4_SPECULATIVE=true
+            Q4_MODE="ple-offload"
+        else
+            Q4_UNSUPPORTED_REASON="Qwen4-35B-A3B BF16 with PLE offload requires >=64 GB host RAM; detected ${HOST_RAM_GB} GB."
+        fi
+    else
+        Q4_UNSUPPORTED_REASON="Qwen4-35B-A3B BF16 requires >=80 GB VRAM; detected ${VRAM_GB} GB VRAM."
+    fi
+else
+    if [[ "$VRAM_GB" -ge 78 || "$IS_SPARK_GPU" = true ]]; then
+        Q4_SUPPORTED=true; Q4_PLE_OFFLOAD=false; Q4_MEM=0.90
+        [ "$IS_SPARK_GPU" = true ] && Q4_MEM=0.92
+        Q4_CTX=262144; [ -n "$TARGET_CONTEXT" ] && Q4_CTX="$TARGET_CONTEXT"
+        Q4_MAX_TOTAL_TOKENS="null"; Q4_MAX_RUNNING_REQUESTS=4; Q4_CHUNKED_PREFILL_SIZE=4096
+        Q4_DISABLE_RADIX_CACHE=false; Q4_DISABLE_PREFILL_CG=false; Q4_CG_MAX_BS=8; Q4_SPECULATIVE=true
+        Q4_MODE="pure-gpu"; [ "$IS_SPARK_GPU" = true ] && Q4_MODE="unified-memory"
+    elif [[ "$VRAM_GB" -ge 60 ]]; then
+        Q4_SUPPORTED=true; Q4_PLE_OFFLOAD=false; Q4_MEM=0.90
+        Q4_CTX=131072; [ -n "$TARGET_CONTEXT" ] && Q4_CTX="$TARGET_CONTEXT"
+        Q4_MAX_TOTAL_TOKENS="null"; Q4_MAX_RUNNING_REQUESTS=4; Q4_CHUNKED_PREFILL_SIZE=2048
+        Q4_DISABLE_RADIX_CACHE=false; Q4_DISABLE_PREFILL_CG=false; Q4_CG_MAX_BS=8; Q4_SPECULATIVE=true
+        Q4_MODE="pure-gpu"
+    elif [[ "$VRAM_GB" -ge 44 ]]; then
+        if [[ "$HOST_RAM_GB" -ge 30 ]]; then
+            Q4_SUPPORTED=true; Q4_PLE_OFFLOAD=true; Q4_MEM=0.90
+            Q4_CTX=131072; [ -n "$TARGET_CONTEXT" ] && Q4_CTX="$TARGET_CONTEXT"
+            Q4_MAX_TOTAL_TOKENS="65536"; Q4_MAX_RUNNING_REQUESTS=4; Q4_CHUNKED_PREFILL_SIZE=2048
+            Q4_DISABLE_RADIX_CACHE=false; Q4_DISABLE_PREFILL_CG=false; Q4_CG_MAX_BS=8; Q4_SPECULATIVE=true
+            Q4_MODE="ple-offload"
+        else
+            Q4_UNSUPPORTED_REASON="Qwen4-35B-A3B NVFP4 with PLE offload requires >=32 GB host RAM; detected ${HOST_RAM_GB} GB."
+        fi
+    elif [[ "$VRAM_GB" -ge 30 ]]; then
+        if [[ "$HOST_RAM_GB" -ge 30 ]]; then
+            Q4_SUPPORTED=true; Q4_PLE_OFFLOAD=true; Q4_MEM=0.93
+            Q4_CTX=16384; [ -n "$TARGET_CONTEXT" ] && [ "$TARGET_CONTEXT" -lt 16384 ] && Q4_CTX="$TARGET_CONTEXT"
+            Q4_MAX_TOTAL_TOKENS="$Q4_CTX"; Q4_MAX_RUNNING_REQUESTS=4; Q4_CHUNKED_PREFILL_SIZE=512
+            Q4_DISABLE_RADIX_CACHE=true; Q4_DISABLE_PREFILL_CG=true; Q4_CG_MAX_BS=4; Q4_SPECULATIVE=true
+            Q4_MODE="ple-offload"
+        else
+            Q4_MEM=0.93
+            Q4_UNSUPPORTED_REASON="Qwen4-35B-A3B NVFP4 on 32 GB VRAM requires >=32 GB host RAM for PLE offload; detected ${HOST_RAM_GB} GB."
+        fi
+    else
+        [[ "$VRAM_GB" -lt 20 ]] && Q4_MEM=0.88
+        Q4_UNSUPPORTED_REASON="Qwen4-35B-A3B requires >=32 GB VRAM (NVFP4 + PLE offload uses ~27.9-29.6 GiB VRAM + ~25 GiB host RAM); detected ${VRAM_GB} GB VRAM."
+    fi
+fi
+
+PLE_OFFLOAD=false
+PLE_BACKEND="pinned"
+MAX_TOTAL_TOKENS=""
+MAX_RUNNING_REQUESTS=1
+CHUNKED_PREFILL_SIZE=2048
+DISABLE_RADIX_CACHE=false
+DISABLE_PREFILL_CG=false
+CG_MAX_BS=8
+SPECULATIVE_ENABLED=false
+MODEL_SUPPORTED=true
+MODEL_UNSUPPORTED_REASON=""
 
 case "$MODEL" in
     ornith-1.5-35b)
@@ -358,6 +490,17 @@ case "$MODEL" in
         SERVICE="sglang-ornith-1.5-9b.service"
         MAX_CTX="$O9_CTX"; MEM_FRACTION="$O9_MEM"; OFFLOAD="$O9_MODE"; CPU_OFFLOAD="$O9_OFFLOAD"; CPU_OFFLOAD_GB="$O9_OFFLOAD_GB"; KV_DTYPE="nvfp4"
         ;;
+    qwen4-35b-a3b)
+        MODEL_PATH="$Q4_MODEL_PATH"
+        SERVICE="sglang-qwen4-35b-a3b.service"
+        MAX_CTX="$Q4_CTX"; MEM_FRACTION="$Q4_MEM"; OFFLOAD="$Q4_MODE"; CPU_OFFLOAD=false; CPU_OFFLOAD_GB=0; KV_DTYPE="auto"
+        PLE_OFFLOAD="$Q4_PLE_OFFLOAD"; PLE_BACKEND="$Q4_PLE_BACKEND"
+        [ "$Q4_MAX_TOTAL_TOKENS" != "null" ] && MAX_TOTAL_TOKENS="$Q4_MAX_TOTAL_TOKENS"
+        MAX_RUNNING_REQUESTS="$Q4_MAX_RUNNING_REQUESTS"; CHUNKED_PREFILL_SIZE="$Q4_CHUNKED_PREFILL_SIZE"
+        DISABLE_RADIX_CACHE="$Q4_DISABLE_RADIX_CACHE"; DISABLE_PREFILL_CG="$Q4_DISABLE_PREFILL_CG"
+        CG_MAX_BS="$Q4_CG_MAX_BS"; SPECULATIVE_ENABLED="$Q4_SPECULATIVE"
+        MODEL_SUPPORTED="$Q4_SUPPORTED"; MODEL_UNSUPPORTED_REASON="$Q4_UNSUPPORTED_REASON"
+        ;;
 esac
 
 # Ensure display name includes VRAM if not present
@@ -365,6 +508,9 @@ DISPLAY_GPU="$GPU_NAME"
 if [[ "$DISPLAY_GPU" != *"GB"* && "$VRAM_GB" -gt 0 ]]; then
     DISPLAY_GPU="${GPU_NAME} (${VRAM_GB}GB)"
 fi
+
+JSON_MAX_TOTAL_TOKENS="null"
+[ -n "$MAX_TOTAL_TOKENS" ] && JSON_MAX_TOTAL_TOKENS="$MAX_TOTAL_TOKENS"
 
 if [ "$FORMAT" = "json" ]; then
     cat << EOF
@@ -387,6 +533,17 @@ if [ "$FORMAT" = "json" ]; then
   "host_ram_gb": ${HOST_RAM_GB}.0,
   "host_cpu_cores": ${HOST_CPU_CORES},
   "detection_tier": "procfs-fallback",
+  "ple_offload_embedding": ${PLE_OFFLOAD},
+  "ple_offload_backend": "${PLE_BACKEND}",
+  "max_total_tokens": ${JSON_MAX_TOTAL_TOKENS},
+  "max_running_requests": ${MAX_RUNNING_REQUESTS},
+  "chunked_prefill_size": ${CHUNKED_PREFILL_SIZE},
+  "disable_radix_cache": ${DISABLE_RADIX_CACHE},
+  "disable_prefill_cuda_graph": ${DISABLE_PREFILL_CG},
+  "cuda_graph_max_bs_decode": ${CG_MAX_BS},
+  "speculative_enabled": ${SPECULATIVE_ENABLED},
+  "supported": ${MODEL_SUPPORTED},
+  "unsupported_reason": "${MODEL_UNSUPPORTED_REASON}",
   "model_sizing": {
     "ornith-1.5-35b": {
       "model": "ornith-1.5-35b",
@@ -420,6 +577,29 @@ if [ "$FORMAT" = "json" ]; then
       "cpu_offload_gb": ${O9_OFFLOAD_GB},
       "recommended_cpu_offload_gb": ${O9_REC_GB},
       "offload": "${O9_MODE}"
+    },
+    "qwen4-35b-a3b": {
+      "model": "qwen4-35b-a3b",
+      "model_path": "${Q4_MODEL_PATH}",
+      "service": "sglang-qwen4-35b-a3b.service",
+      "precision": "${Q4_PREC}",
+      "max_context": ${Q4_CTX},
+      "max_total_tokens": ${Q4_MAX_TOTAL_TOKENS},
+      "memory_fraction": ${Q4_MEM},
+      "cpu_offload": false,
+      "cpu_offload_gb": 0,
+      "recommended_cpu_offload_gb": 0,
+      "ple_offload_embedding": ${Q4_PLE_OFFLOAD},
+      "ple_offload_backend": "${Q4_PLE_BACKEND}",
+      "max_running_requests": ${Q4_MAX_RUNNING_REQUESTS},
+      "chunked_prefill_size": ${Q4_CHUNKED_PREFILL_SIZE},
+      "disable_radix_cache": ${Q4_DISABLE_RADIX_CACHE},
+      "disable_prefill_cuda_graph": ${Q4_DISABLE_PREFILL_CG},
+      "cuda_graph_max_bs_decode": ${Q4_CG_MAX_BS},
+      "speculative_enabled": ${Q4_SPECULATIVE},
+      "offload": "${Q4_MODE}",
+      "supported": ${Q4_SUPPORTED},
+      "unsupported_reason": "${Q4_UNSUPPORTED_REASON}"
     }
   }
 }
@@ -432,7 +612,7 @@ PROBED_MODEL_PATH=${MODEL_PATH}
 PROBED_SERVICE=${SERVICE}
 PROBED_CONTEXT_LENGTH=${MAX_CTX}
 PROBED_MEM_FRACTION=${MEM_FRACTION}
-PROBED_KV_CACHE_DTYPE=nvfp4
+PROBED_KV_CACHE_DTYPE=${KV_DTYPE}
 PROBED_OFFLOAD=${OFFLOAD}
 PROBED_CPU_OFFLOAD=${CPU_OFFLOAD}
 PROBED_CPU_OFFLOAD_GB=${CPU_OFFLOAD_GB}
@@ -440,10 +620,36 @@ PROBED_TP_SIZE=${TP_SIZE}
 PROBED_CUDA_VISIBLE_DEVICES=${CVD}
 PROBED_VRAM_GB=${VRAM_GB}
 PROBED_GPU="${DISPLAY_GPU}"
+PROBED_PLE_OFFLOAD_EMBEDDING=${PLE_OFFLOAD}
+PROBED_PLE_OFFLOAD_BACKEND=${PLE_BACKEND}
+PROBED_MAX_TOTAL_TOKENS=${MAX_TOTAL_TOKENS}
+PROBED_MAX_RUNNING_REQUESTS=${MAX_RUNNING_REQUESTS}
+PROBED_CHUNKED_PREFILL_SIZE=${CHUNKED_PREFILL_SIZE}
+PROBED_DISABLE_RADIX_CACHE=${DISABLE_RADIX_CACHE}
+PROBED_SPECULATIVE_ENABLED=${SPECULATIVE_ENABLED}
+PROBED_MODEL_SUPPORTED=${MODEL_SUPPORTED}
+PROBED_MODEL_UNSUPPORTED_REASON="${MODEL_UNSUPPORTED_REASON}"
 EOF
 elif [ "$FORMAT" = "flags" ]; then
-    out="--model-path ${MODEL_PATH} --served-model-name ${MODEL} --mem-fraction-static ${MEM_FRACTION} --context-length ${MAX_CTX}"
-    [ "$CPU_OFFLOAD" = true ] && [ "$CPU_OFFLOAD_GB" -gt 0 ] && out="${out} --cpu-offload-gb ${CPU_OFFLOAD_GB}"
-    [ "$TP_SIZE" -gt 1 ] && out="${out} --tensor-parallel-size ${TP_SIZE}"
-    echo "$out"
+    if [ "$MODEL" = "qwen4-35b-a3b" ]; then
+        out="--model-path ${MODEL_PATH} --served-model-name ${MODEL} --trust-remote-code --tool-call-parser qwen4 --reasoning-parser qwen4 --qsa-indexer-dtype fp8_e4m3 --linear-attn-prefill-backend flashinfer --linear-attn-decode-backend flashinfer --mamba-ssm-dtype bfloat16 --mem-fraction-static ${MEM_FRACTION} --context-length ${MAX_CTX}"
+        if [ "$PLE_OFFLOAD" = true ]; then
+            out="${out} --ple-offload-embedding"
+        else
+            out="${out} --no-ple-offload-embedding"
+        fi
+        [ "$DISABLE_RADIX_CACHE" = true ] && out="${out} --disable-radix-cache"
+        [ -n "$MAX_TOTAL_TOKENS" ] && [ "$MAX_TOTAL_TOKENS" -gt 0 ] 2>/dev/null && out="${out} --max-total-tokens ${MAX_TOTAL_TOKENS}"
+        [ "$DISABLE_PREFILL_CG" = true ] && out="${out} --cuda-graph-backend-prefill disabled"
+        out="${out} --cuda-graph-max-bs-decode ${CG_MAX_BS}"
+        [ "$SPECULATIVE_ENABLED" = true ] && out="${out} --speculative-algorithm NEXTN --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4"
+        out="${out} --chunked-prefill-size ${CHUNKED_PREFILL_SIZE} --max-running-requests ${MAX_RUNNING_REQUESTS}"
+        [ "$TP_SIZE" -gt 1 ] && out="${out} --tensor-parallel-size ${TP_SIZE}"
+        echo "$out"
+    else
+        out="--model-path ${MODEL_PATH} --served-model-name ${MODEL} --mem-fraction-static ${MEM_FRACTION} --context-length ${MAX_CTX}"
+        [ "$CPU_OFFLOAD" = true ] && [ "$CPU_OFFLOAD_GB" -gt 0 ] && out="${out} --cpu-offload-gb ${CPU_OFFLOAD_GB}"
+        [ "$TP_SIZE" -gt 1 ] && out="${out} --tensor-parallel-size ${TP_SIZE}"
+        echo "$out"
+    fi
 fi
